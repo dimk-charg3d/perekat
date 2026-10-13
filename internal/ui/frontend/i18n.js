@@ -285,6 +285,7 @@ const texts = {
     mirror: "Копировать мои загрузки на главное",
     mirrorHint: "Новые файлы из папки загрузок этого устройства попадают и в загрузки главного. Если главное не в сети, файлы дойдут, когда оно появится.",
     inputWhyMain: "Мышь и клавиатура делятся с главным устройством. Выберите его в настройках.",
+    mainPick: "Сначала выберите главное устройство — то, чьи мышь и клавиатура будут общими:",
   },
   en: {
     devices: "Devices",
@@ -571,6 +572,7 @@ const texts = {
     mirror: "Copy my downloads to the main device",
     mirrorHint: "New files in this device's downloads folder go to the main device's downloads too. If it is away, they arrive when it is back.",
     inputWhyMain: "A mouse and keyboard are shared with the main device. Choose it in the settings.",
+    mainPick: "First choose the main device, the one whose mouse and keyboard will be shared:",
   },
 };
 

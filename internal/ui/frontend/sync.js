@@ -39,6 +39,19 @@ async function renderSync(d) {
     return text;
   };
 
+  // makeMain chooses the main device right here and shows the page again.
+  const makeMain = async (choice) => {
+    try {
+      const settings = await api.Settings();
+      settings.main = choice;
+      await api.SaveSettings(settings);
+      Object.assign(s, await api.Sync(d.id));
+    } catch (err) {
+      toast(String(err), true);
+    }
+    draw();
+  };
+
   function draw() {
     const self = state.self.deviceName;
     const main = s.mainSelf ? self : d.name;
@@ -61,6 +74,15 @@ async function renderSync(d) {
       "div",
       { class: "card" },
       toggle("input", t("inputTitle"), s.canInput ? t("inputHint") : why(), !s.canInput && !s.input),
+      // Without a main device there is nothing to switch on yet: choose it here.
+      (s.inputWhy || "").includes("main device")
+        ? h(
+            "div",
+            { class: "desk-setup" },
+            h("p", { class: "muted small" }, t("mainPick")),
+            h("div", { class: "row" }, h("button", { type: "button", class: "button primary", onclick: () => makeMain("self") }, self), h("button", { type: "button", class: "button", onclick: () => makeMain(d.id) }, d.name)),
+          )
+        : null,
       s.input
         ? h(
             "div",
