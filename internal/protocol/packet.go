@@ -51,6 +51,9 @@ const (
 	// TypeAddrs tells a device reached through the relay where this one is
 	// on the local network, in case the two can talk directly.
 	TypeAddrs = "perekat.addrs"
+	// TypeScroll is never sent: listing it says that fine wheel movement
+	// in input packets is understood.
+	TypeScroll = "perekat.input.scroll"
 	// TypeShares lists the network folders a device offers.
 	TypeShares = "perekat.shares"
 )
@@ -63,6 +66,7 @@ var Capabilities = []string{
 	TypeFSRequest,
 	TypeFSResponse,
 	TypeShares,
+	TypeScroll,
 	TypeAddrs,
 	TypeMain,
 	TypeLock,

@@ -290,7 +290,8 @@ const texts = {
     transportDirect: "Напрямую, где возможно (быстрее)",
     transportRelay: "Всегда через свой сервер",
     transportHint: "Один на все устройства. Напрямую — по локальной сети, а сервер только когда устройства в разных сетях. Мышь и передача файлов напрямую заметно быстрее.",
-    inputSpeed: "Скорость курсора на втором компьютере",
+    inputSpeed: "Чувствительность мыши на этом устройстве (пульт и общий ввод)",
+    padSense: "Чувствительность",
   },
   en: {
     devices: "Devices",
@@ -582,7 +583,8 @@ const texts = {
     transportDirect: "Directly where possible (faster)",
     transportRelay: "Always through my server",
     transportHint: "One for all the devices. Directly means over the local network, with the server only when the devices are on different networks. The mouse and file transfers are much faster directly.",
-    inputSpeed: "Pointer speed on the other computer",
+    inputSpeed: "Mouse sensitivity on this device (remote control and shared input)",
+    padSense: "Sensitivity",
   },
 };
 

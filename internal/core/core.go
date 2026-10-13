@@ -705,6 +705,8 @@ func (c *Core) stopRemote() {
 // pump forwards captured events, merging movements that pile up while a
 // packet is being written.
 func (c *Core) pump(r *remote, l *link.Link) {
+	fine := accepts(l.Peer, protocol.TypeScroll)
+	scroll, hscroll := 0, 0
 	for {
 		var batch []input.Event
 		select {
@@ -732,6 +734,19 @@ func (c *Core) pump(r *remote, l *link.Link) {
 			}
 		}
 		for _, e := range batch {
+			if !fine && (e.Scroll != 0 || e.HScroll != 0) {
+				// An older perekat knows only whole notches of the wheel.
+				scroll += e.Scroll
+				hscroll += e.HScroll
+				e.Wheel += scroll / 120
+				e.HWheel += hscroll / 120
+				scroll %= 120
+				hscroll %= 120
+				e.Scroll, e.HScroll = 0, 0
+				if e == (input.Event{}) {
+					continue
+				}
+			}
 			if err := send(l, protocol.TypeInput, e); err != nil {
 				c.mu.Lock()
 				if c.remote == r {

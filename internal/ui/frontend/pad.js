@@ -34,6 +34,37 @@ function renderPad(d) {
   const click = (button) => send({ button, pressed: true }, { button, pressed: false });
   const key = (name) => () => send({ key: name });
 
+  // How far a stroke carries the pointer; remembered on this phone.
+  let sense = 1;
+  try {
+    sense = Number(localStorage.getItem("pad.sense")) || 1;
+  } catch (err) {
+    // Not remembered, then.
+  }
+  const senseLabel = h("span", { class: "muted small" }, "×" + sense.toFixed(1));
+  const senseLine = h(
+    "label",
+    { class: "speed-line" },
+    h("span", {}, t("padSense")),
+    h("input", {
+      type: "range",
+      min: "0.4",
+      max: "3",
+      step: "0.1",
+      value: String(sense),
+      oninput: (e) => {
+        sense = Number(e.target.value);
+        senseLabel.textContent = "×" + sense.toFixed(1);
+        try {
+          localStorage.setItem("pad.sense", String(sense));
+        } catch (err) {
+          // Not remembered, then.
+        }
+      },
+    }),
+    senseLabel,
+  );
+
   const touches = new Map();
   let moved = 0;
   let most = 0;
@@ -69,7 +100,7 @@ function renderPad(d) {
       return;
     }
     // Faster strokes carry the pointer further.
-    const speed = 1.4 + Math.min(2.2, Math.hypot(dx, dy) / 12);
+    const speed = (1.4 + Math.min(2.2, Math.hypot(dx, dy) / 12)) * sense;
     rest.x += dx * speed;
     rest.y += dy * speed;
     const sx = Math.trunc(rest.x);
@@ -108,6 +139,7 @@ function renderPad(d) {
       { class: "page pad" },
       h("header", {}, h("span", { class: "head-icon paired", icon: d.type }), h("div", { class: "head-text" }, h("h1", {}, d.name), h("p", { class: "muted" }, t("padTitle")))),
       area,
+      senseLine,
       h("div", { class: "pad-buttons" }, h("button", { class: "pad-button", onclick: () => click("left") }, t("padLeft")), h("button", { class: "pad-button", onclick: () => click("right") }, t("padRight"))),
       typed,
       h("div", { class: "pad-keys" }, keyButton("Esc", "esc"), keyButton("Tab", "tab"), keyButton("⌫", "backspace"), keyButton("↵", "enter"), keyButton("←", "left"), keyButton("↑", "up"), keyButton("↓", "down"), keyButton("→", "right")),
