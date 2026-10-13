@@ -218,7 +218,7 @@ func (c *Core) handleKVM(l *link.Link, p protocol.Packet) {
 			c.kvm.Lock()
 			c.kvm.returned = time.Now()
 			c.kvm.Unlock()
-			warpToEdge(s.Side, k.At, 6)
+			warpToEdge(s.Side, k.At, 12)
 		}
 	case "exit":
 		c.endGuest(id)
@@ -256,15 +256,18 @@ func atEdge(side string) (on bool, at float64, ok bool) {
 	}
 	alongX := float64(x-minX) / float64(maxX-minX-1)
 	alongY := float64(y-minY) / float64(maxY-minY-1)
+	// The pointer does not always reach the very last pixel: some systems
+	// stop it one short of the edge.
+	const near = 2
 	switch side {
 	case "left":
-		return x <= minX, alongY, true
+		return x <= minX+near, alongY, true
 	case "right":
-		return x >= maxX-1, alongY, true
+		return x >= maxX-1-near, alongY, true
 	case "top":
-		return y <= minY, alongX, true
+		return y <= minY+near, alongX, true
 	default:
-		return y >= maxY-1, alongX, true
+		return y >= maxY-1-near, alongX, true
 	}
 }
 
@@ -312,8 +315,14 @@ func (c *Core) RunInputShare(stop <-chan struct{}) {
 			continue
 		}
 		if on, err := c.Remote(id); err != nil || !on {
+			c.log.Warn("the mouse and keyboard were not handed over", "device", l.Peer.DeviceName, "err", err)
+			// Not again at once: the pointer is still against the edge.
+			c.kvm.Lock()
+			c.kvm.returned = time.Now().Add(3 * time.Second)
+			c.kvm.Unlock()
 			continue
 		}
+		c.log.Info("pointer crossed the edge", "to", l.Peer.DeviceName, "side", side)
 		send(l, protocol.TypeKVM, kvmPacket{Op: "enter", At: at})
 	}
 }
@@ -354,6 +363,11 @@ func (c *Core) leaveRemote(id string) {
 	if !ours {
 		return
 	}
+	// The pointer may still be against the edge it left through; give the
+	// user a moment to take it away before it can cross again.
+	c.kvm.Lock()
+	c.kvm.returned = time.Now().Add(1500 * time.Millisecond)
+	c.kvm.Unlock()
 	if l, err := c.pairedLink(id); err == nil && accepts(l.Peer, protocol.TypeKVM) {
 		send(l, protocol.TypeKVM, kvmPacket{Op: "exit"})
 	}
@@ -364,7 +378,7 @@ func (c *Core) leaveRemote(id string) {
 func (c *Core) beGuest(l *link.Link, side string, at float64) {
 	id := l.Peer.DeviceID
 	c.endGuest(id)
-	warpToEdge(side, at, 6)
+	warpToEdge(side, at, 12)
 	stop := make(chan struct{})
 	c.kvm.Lock()
 	c.kvm.guest, c.kvm.stop = id, stop

@@ -118,5 +118,9 @@ func Bounds() (minX, minY, maxX, maxY int, ok bool) {
 
 // Warp puts the pointer at a point of the screen.
 func Warp(x, y int) {
-	ask("dispatch movecursor " + strconv.Itoa(x) + " " + strconv.Itoa(y))
+	// Hyprland 0.5x takes dispatchers as Lua calls; older ones by name.
+	out, ok := ask("dispatch hl.dsp.cursor.move({x = " + strconv.Itoa(x) + ", y = " + strconv.Itoa(y) + "})")
+	if !ok || strings.Contains(out, "error") || strings.Contains(out, "nvalid") {
+		ask("dispatch movecursor " + strconv.Itoa(x) + " " + strconv.Itoa(y))
+	}
 }

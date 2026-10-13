@@ -676,8 +676,14 @@ func (c *Core) Remote(query string) (bool, error) {
 // RemoteOff ends the remote-control session, if any.
 func (c *Core) RemoteOff() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.stopRemote()
+	target := ""
+	if c.remote != nil {
+		target = c.remote.target
+	}
+	c.mu.Unlock()
+	if target != "" {
+		c.leaveRemote(target)
+	}
 }
 
 // stopRemote must be called with c.mu held.
