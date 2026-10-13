@@ -48,6 +48,9 @@ const (
 	TypeNotifyReply = "perekat.notification.reply"
 	// TypeMain names the main device of the user's devices.
 	TypeMain = "perekat.main"
+	// TypeAddrs tells a device reached through the relay where this one is
+	// on the local network, in case the two can talk directly.
+	TypeAddrs = "perekat.addrs"
 	// TypeShares lists the network folders a device offers.
 	TypeShares = "perekat.shares"
 )
@@ -60,6 +63,7 @@ var Capabilities = []string{
 	TypeFSRequest,
 	TypeFSResponse,
 	TypeShares,
+	TypeAddrs,
 	TypeMain,
 	TypeLock,
 	TypeNotifyReply,

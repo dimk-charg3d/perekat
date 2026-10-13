@@ -49,3 +49,6 @@ func Bounds() (minX, minY, maxX, maxY int, ok bool) {
 func Warp(x, y int) {
 	procSetCursorPos.Call(uintptr(x), uintptr(y))
 }
+
+// Option reads a setting of the compositor; there is none to read here.
+func Option(name string) int { return 0 }

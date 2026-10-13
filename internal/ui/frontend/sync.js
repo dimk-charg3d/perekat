@@ -91,6 +91,23 @@ async function renderSync(d) {
             h("p", { class: "muted small" }, t("inputWhere", other, main)),
             h("div", { class: "desk" }, place("top"), place("left"), h("div", { class: "desk-main" }, main), place("right"), place("bottom")),
             h("p", { class: "muted small" }, t("inputHow", other)),
+            h(
+              "label",
+              { class: "speed-line" },
+              h("span", {}, t("inputSpeed")),
+              h("input", {
+                type: "range",
+                min: "0.4",
+                max: "3",
+                step: "0.1",
+                value: String(s.speed || 1),
+                onchange: (e) => {
+                  s.speed = Number(e.target.value);
+                  save();
+                },
+              }),
+              h("span", { class: "muted small" }, "×" + (s.speed || 1).toFixed(1)),
+            ),
           )
         : null,
     );

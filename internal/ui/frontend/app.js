@@ -477,6 +477,7 @@ async function renderSettings() {
           settings.fileAccess = $("set-files").checked;
           if ($("set-autostart")) settings.autostart = $("set-autostart").checked;
           settings.main = $("set-main").value;
+          settings.transport = $("set-transport").value;
           settings.mirror = $("set-mirror").checked;
           await api.SaveSettings(settings);
         }, t("saved"));
@@ -538,6 +539,13 @@ async function renderSettings() {
         ...state.devices.filter((d) => d.paired).map((d) => h("option", { value: d.id, selected: settings.main === d.id }, d.name)),
       ),
       h("span", { class: "muted small" }, t("mainHint")),
+    ),
+    h(
+      "label",
+      {},
+      t("transport"),
+      h("select", { id: "set-transport" }, h("option", { value: "direct", selected: settings.transport !== "relay" }, t("transportDirect")), h("option", { value: "relay", selected: settings.transport === "relay" }, t("transportRelay"))),
+      h("span", { class: "muted small" }, t("transportHint")),
     ),
     h(
       "label",

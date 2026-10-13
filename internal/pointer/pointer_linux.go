@@ -124,3 +124,26 @@ func Warp(x, y int) {
 		ask("dispatch movecursor " + strconv.Itoa(x) + " " + strconv.Itoa(y))
 	}
 }
+
+// Option reads a whole-number or yes-no setting of the compositor: 1 for
+// yes, 0 for no and for a setting that cannot be read.
+func Option(name string) int {
+	out, ok := ask("j/getoption " + name)
+	if !ok {
+		return 0
+	}
+	var value struct {
+		Int  *int  `json:"int"`
+		Bool *bool `json:"bool"`
+	}
+	if json.Unmarshal([]byte(out), &value) != nil {
+		return 0
+	}
+	if value.Bool != nil && *value.Bool {
+		return 1
+	}
+	if value.Int != nil {
+		return *value.Int
+	}
+	return 0
+}

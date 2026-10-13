@@ -14,3 +14,6 @@ func Bounds() (minX, minY, maxX, maxY int, ok bool) { return 0, 0, 0, 0, false }
 
 // Warp puts the pointer at a point of the screen.
 func Warp(x, y int) {}
+
+// Option reads a setting of the compositor; there is none to read here.
+func Option(name string) int { return 0 }

@@ -32,9 +32,11 @@ type peerSync struct {
 	// Input is the shared mouse and keyboard. Main is the id of the device
 	// whose mouse and keyboard they are; Side is where the other screen
 	// stands, seen from the main one: left, right, top or bottom.
-	InputOn bool   `json:"inputOn,omitempty"`
-	Main    string `json:"main,omitempty"`
-	Side    string `json:"side,omitempty"`
+	// Speed scales the pointer on the other computer; zero means as it is.
+	Speed   float64 `json:"speed,omitempty"`
+	InputOn bool    `json:"inputOn,omitempty"`
+	Main    string  `json:"main,omitempty"`
+	Side    string  `json:"side,omitempty"`
 }
 
 // SyncSettings is what the window shows and changes for a pair.
@@ -48,6 +50,8 @@ type SyncSettings struct {
 	Input    bool   `json:"input"`
 	MainSelf bool   `json:"mainSelf"`
 	Side     string `json:"side"`
+	// Speed scales the pointer on the other computer: 1 is as it is.
+	Speed float64 `json:"speed"`
 	// CanInput is false when one of the two cannot share a mouse, and
 	// InputWhy says which and why.
 	CanInput bool   `json:"canInput"`
@@ -94,6 +98,9 @@ func (c *Core) Sync(query string) (SyncSettings, error) {
 	if s.Side == "" {
 		s.Side = "right"
 	}
+	if s.Speed = p.Speed; s.Speed == 0 {
+		s.Speed = 1
+	}
 	switch {
 	case main != id && main != c.links.Self.DeviceID:
 		s.InputWhy = "a mouse and keyboard are shared with the main device: choose it in the settings"
@@ -123,7 +130,11 @@ func (c *Core) SaveSync(query string, s SyncSettings) error {
 	if _, ok := sides[s.Side]; !ok {
 		return errors.New("the side must be left, right, top or bottom")
 	}
-	p := peerSync{ClipboardOff: !s.Clipboard, NotifyOff: !s.Notifications, FilesOff: !s.Files, FileAccessOff: !s.FileAccess, InputOn: s.Input, Side: s.Side}
+	if s.Speed == 0 {
+		s.Speed = 1
+	}
+	p := peerSync{ClipboardOff: !s.Clipboard, NotifyOff: !s.Notifications, FilesOff: !s.Files, FileAccessOff: !s.FileAccess, InputOn: s.Input, Side: s.Side, Speed: min(4, max(0.3, s.Speed))}
+	input.SetSpeed(p.Speed)
 	// The mouse and keyboard are the main device's; without one of the two
 	// being it, there is nothing to share.
 	p.Main = c.mainID()

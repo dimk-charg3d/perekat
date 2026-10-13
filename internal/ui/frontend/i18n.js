@@ -286,6 +286,11 @@ const texts = {
     mirrorHint: "Новые файлы из папки загрузок этого устройства попадают и в загрузки главного. Если главное не в сети, файлы дойдут, когда оно появится.",
     inputWhyMain: "Мышь и клавиатура делятся с главным устройством. Выберите его в настройках.",
     mainPick: "Сначала выберите главное устройство — то, чьи мышь и клавиатура будут общими:",
+    transport: "Способ связи",
+    transportDirect: "Напрямую, где возможно (быстрее)",
+    transportRelay: "Всегда через свой сервер",
+    transportHint: "Один на все устройства. Напрямую — по локальной сети, а сервер только когда устройства в разных сетях. Мышь и передача файлов напрямую заметно быстрее.",
+    inputSpeed: "Скорость курсора на втором компьютере",
   },
   en: {
     devices: "Devices",
@@ -573,6 +578,11 @@ const texts = {
     mirrorHint: "New files in this device's downloads folder go to the main device's downloads too. If it is away, they arrive when it is back.",
     inputWhyMain: "A mouse and keyboard are shared with the main device. Choose it in the settings.",
     mainPick: "First choose the main device, the one whose mouse and keyboard will be shared:",
+    transport: "Connection",
+    transportDirect: "Directly where possible (faster)",
+    transportRelay: "Always through my server",
+    transportHint: "One for all the devices. Directly means over the local network, with the server only when the devices are on different networks. The mouse and file transfers are much faster directly.",
+    inputSpeed: "Pointer speed on the other computer",
   },
 };
 

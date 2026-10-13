@@ -37,6 +37,10 @@ type Settings struct {
 	// when none is chosen. What is downloaded on the other devices is copied
 	// to it, and its mouse and keyboard are the ones that can be shared.
 	Main string `json:"main"`
+	// Transport is the preferred way to reach the other devices: "direct"
+	// over the local network where that is possible, or "relay" through the
+	// user's server always. The choice is shared by all the devices.
+	Transport string `json:"transport"`
 	// Mirror copies what lands in this device's downloads to the main device.
 	Mirror bool `json:"mirror"`
 	// Colors maps a device id to the colour the window shows it in.
@@ -58,6 +62,10 @@ type storedSettings struct {
 	Main      string `json:"main,omitempty"`
 	MainTime  int64  `json:"mainTime,omitempty"`
 	MirrorOff bool   `json:"mirrorOff,omitempty"`
+	// Via is "relay" when links through the relay server are preferred to
+	// direct ones, and ViaTime when that was chosen.
+	Via     string `json:"via,omitempty"`
+	ViaTime int64  `json:"viaTime,omitempty"`
 	// Sync is what is shared with each paired device, by device id.
 	Sync map[string]peerSync `json:"sync,omitempty"`
 }
@@ -87,6 +95,7 @@ func (c *Core) Settings() Settings {
 		FileAccess:   !c.stored.FileAccessOff,
 		Main:         c.mainForUI(),
 		Mirror:       !c.stored.MirrorOff,
+		Transport:    c.transportForUI(),
 		Autostart:    desktop.Autostart(),
 		CanAutostart: desktop.CanAutostart,
 		Colors:       map[string]string{},
@@ -135,6 +144,8 @@ func (c *Core) SaveSettings(s Settings) error {
 		Main:          c.stored.Main,
 		MainTime:      c.stored.MainTime,
 		MirrorOff:     !s.Mirror,
+		Via:           c.stored.Via,
+		ViaTime:       c.stored.ViaTime,
 	}
 	if s.DownloadDir == desktop.DownloadsDir() {
 		c.stored.DownloadDir = ""
@@ -146,6 +157,7 @@ func (c *Core) SaveSettings(s Settings) error {
 		return err
 	}
 	c.chooseMain(s.Main)
+	c.chooseTransport(s.Transport)
 	if desktop.CanAutostart && s.Autostart != desktop.Autostart() {
 		if err := desktop.SetAutostart(s.Autostart); err != nil {
 			return err

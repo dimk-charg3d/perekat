@@ -213,7 +213,7 @@ func (c *Core) HandlePeer(ctx context.Context, p discovery.Peer) {
 	}
 	c.mu.Lock()
 	// A device reached through the relay is dialled anyway: a direct link is better.
-	if d := c.devices[id]; (d != nil && d.link != nil && !d.link.Relayed) || c.dialing[id] {
+	if d := c.devices[id]; (d != nil && d.link != nil && (!d.link.Relayed || c.preferRelay())) || c.dialing[id] {
 		c.mu.Unlock()
 		return
 	}
@@ -256,8 +256,9 @@ func (c *Core) attach(l *link.Link) {
 	// Two perekat devices that hear each other at once both dial, and each
 	// would keep a different connection. Agree on the one dialled by the
 	// device with the smaller id. Other implementations keep the newest.
-	if old != nil && !old.Relayed && l.Relayed {
-		// Never trade a direct link for one through the relay.
+	if old != nil && old.Relayed != l.Relayed && old.Relayed == c.preferRelay() {
+		// Never trade a link of the preferred kind for one of the other:
+		// by default a direct link for one through the relay.
 		c.mu.Unlock()
 		l.Close()
 		return
@@ -338,6 +339,8 @@ func (c *Core) readLoop(l *link.Link) {
 			c.handleKVM(l, p)
 		case protocol.TypeMain:
 			c.handleMain(l, p)
+		case protocol.TypeAddrs:
+			c.handleAddrs(l, p)
 		case protocol.TypeLock:
 			c.log.Info("asked to lock", "device", l.Peer.DeviceName)
 			go desktop.Lock()
@@ -656,6 +659,7 @@ func (c *Core) Remote(query string) (bool, error) {
 		return false, errors.New("device cannot be controlled with a mouse")
 	}
 
+	input.SetSpeed(c.peerSync(id).Speed)
 	r := &remote{target: id, events: make(chan input.Event, 1024), quit: make(chan struct{})}
 	// Capture callbacks must not block: if the network stalls, drop events.
 	r.stop, err = input.StartCapture(func(e input.Event) {
@@ -718,6 +722,8 @@ func (c *Core) pump(r *remote, l *link.Link) {
 					last.DY += e.DY
 					last.Wheel += e.Wheel
 					last.HWheel += e.HWheel
+					last.Scroll += e.Scroll
+					last.HScroll += e.HScroll
 				} else {
 					batch = append(batch, e)
 				}
@@ -820,6 +826,7 @@ func (c *Core) greet(l *link.Link) {
 	c.sendShares(l)
 	c.greetKVM(l)
 	c.greetMain(l)
+	c.sendAddrs(l)
 }
 
 // speaksPerekat reports whether the device understands perekat's own packets.

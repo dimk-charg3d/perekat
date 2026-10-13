@@ -68,6 +68,19 @@ const (
 
 type point struct{ X, Y int32 }
 
+// The rectangle of all the screens together.
+const (
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
+)
+
+func systemMetric(n uintptr) int32 {
+	r, _, _ := procGetSystemMetrics.Call(n)
+	return int32(r)
+}
+
 type mouseInput struct {
 	DX, DY    int32
 	MouseData uint32
@@ -93,7 +106,25 @@ func (sendInputInjector) Inject(e Event) error {
 	add := func(mi mouseInput) { inputs = append(inputs, winInput{Type: inputMouse, Mi: mi}) }
 
 	if e.DX != 0 || e.DY != 0 {
-		add(mouseInput{DX: int32(e.DX), DY: int32(e.DY), Flags: mouseeventfMove})
+		// The pointer is put where it should be, pixel for pixel. Sent as a
+		// relative movement it would pass through Windows' own pointer
+		// acceleration a second time and feel uneven.
+		var at point
+		if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&at))); r != 0 {
+			left, top := systemMetric(smXVirtualScreen), systemMetric(smYVirtualScreen)
+			right, bottom := left+systemMetric(smCXVirtualScreen)-1, top+systemMetric(smCYVirtualScreen)-1
+			x := min(max(at.X+int32(e.DX), left), right)
+			y := min(max(at.Y+int32(e.DY), top), bottom)
+			procSetCursorPos.Call(uintptr(x), uintptr(y))
+		} else {
+			add(mouseInput{DX: int32(e.DX), DY: int32(e.DY), Flags: mouseeventfMove})
+		}
+	}
+	if e.Scroll != 0 {
+		add(mouseInput{MouseData: uint32(int32(e.Scroll)), Flags: mouseeventfWheel})
+	}
+	if e.HScroll != 0 {
+		add(mouseInput{MouseData: uint32(int32(e.HScroll)), Flags: mouseeventfHWheel})
 	}
 	if e.Wheel != 0 {
 		add(mouseInput{MouseData: uint32(int32(e.Wheel * wheelDelta)), Flags: mouseeventfWheel})

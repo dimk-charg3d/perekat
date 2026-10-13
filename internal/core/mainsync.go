@@ -1,14 +1,17 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
 )
@@ -21,6 +24,124 @@ import (
 type mainPacket struct {
 	ID   string `json:"id"`
 	Time int64  `json:"time"`
+	// Via and ViaTime carry the preferred way of reaching each other,
+	// which the devices have to agree on as well.
+	Via     string `json:"via,omitempty"`
+	ViaTime int64  `json:"viaTime,omitempty"`
+}
+
+// preferRelay reports whether links through the relay are to be preferred.
+func (c *Core) preferRelay() bool {
+	c.settingsMu.Lock()
+	defer c.settingsMu.Unlock()
+	return c.stored.Via == "relay"
+}
+
+func (c *Core) transportForUI() string {
+	if c.stored.Via == "relay" {
+		return "relay"
+	}
+	return "direct"
+}
+
+// chooseTransport records the user's preferred way of reaching the other
+// devices and tells them.
+func (c *Core) chooseTransport(choice string) {
+	via := ""
+	if choice == "relay" {
+		via = "relay"
+	}
+	c.settingsMu.Lock()
+	same := c.stored.Via == via
+	c.settingsMu.Unlock()
+	if same {
+		return
+	}
+	c.setTransport(via, time.Now().UnixMilli())
+	for _, l := range c.pairedLinks() {
+		c.greetMain(l)
+	}
+}
+
+// setTransport adopts a preference if it is newer than the one known.
+func (c *Core) setTransport(via string, at int64) bool {
+	c.settingsMu.Lock()
+	if at <= c.stored.ViaTime || (via != "" && via != "relay") {
+		c.settingsMu.Unlock()
+		return false
+	}
+	c.stored.Via, c.stored.ViaTime = via, at
+	data, _ := json.MarshalIndent(c.stored, "", "  ")
+	c.settingsMu.Unlock()
+	os.WriteFile(c.settingsPath(), data, 0o600)
+	c.log.Info("preferred connection chosen", "relay", via == "relay")
+	if via == "" {
+		// Back to direct links: look for the devices on the local network
+		// and tell the ones behind the relay where this one is.
+		c.Refresh()
+		for _, l := range c.pairedLinks() {
+			c.sendAddrs(l)
+		}
+	}
+	return true
+}
+
+// sendAddrs tells a device reached through the relay where this one is on
+// the local network, so that it can try to come directly.
+func (c *Core) sendAddrs(l *link.Link) {
+	if !l.Relayed || c.preferRelay() || !accepts(l.Peer, protocol.TypeAddrs) {
+		return
+	}
+	var ips []string
+	for _, ip := range discovery.LocalIPs() {
+		ips = append(ips, ip.String())
+	}
+	if len(ips) > 0 {
+		send(l, protocol.TypeAddrs, map[string]any{"ips": ips, "port": c.links.Self.TCPPort})
+	}
+}
+
+// handleAddrs tries to reach a device directly at the addresses it gave. A
+// link that works replaces the one through the relay.
+func (c *Core) handleAddrs(l *link.Link, p protocol.Packet) {
+	var body struct {
+		IPs  []string `json:"ips"`
+		Port int      `json:"port"`
+	}
+	if err := json.Unmarshal(p.Body, &body); err != nil || !l.Relayed || c.preferRelay() || body.Port < protocol.DefaultPort || body.Port > protocol.MaxPort {
+		return
+	}
+	peer := l.Peer
+	peer.TCPPort = body.Port
+	id := peer.DeviceID
+	c.mu.Lock()
+	if c.dialing[id] {
+		c.mu.Unlock()
+		return
+	}
+	c.dialing[id] = true
+	c.mu.Unlock()
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			delete(c.dialing, id)
+			c.mu.Unlock()
+		}()
+		for _, text := range body.IPs {
+			ip := net.ParseIP(text).To4()
+			if ip == nil || !ip.IsPrivate() || discovery.SameHost(ip) {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			direct, err := c.links.Dial(ctx, ip, peer)
+			cancel()
+			if err == nil {
+				c.attach(direct)
+				return
+			}
+			c.log.Debug("no direct way to the device", "device", peer.DeviceName, "addr", text, "err", err)
+		}
+	}()
 }
 
 func (c *Core) mainID() string {
@@ -95,9 +216,9 @@ func (c *Core) setMain(m mainPacket) bool {
 
 func (c *Core) greetMain(l *link.Link) {
 	c.settingsMu.Lock()
-	m := mainPacket{ID: c.stored.Main, Time: c.stored.MainTime}
+	m := mainPacket{ID: c.stored.Main, Time: c.stored.MainTime, Via: c.stored.Via, ViaTime: c.stored.ViaTime}
 	c.settingsMu.Unlock()
-	if m.Time != 0 && accepts(l.Peer, protocol.TypeMain) {
+	if (m.Time != 0 || m.ViaTime != 0) && accepts(l.Peer, protocol.TypeMain) {
 		send(l, protocol.TypeMain, m)
 	}
 }
@@ -107,7 +228,11 @@ func (c *Core) handleMain(l *link.Link, p protocol.Packet) {
 	if err := json.Unmarshal(p.Body, &m); err != nil || m.Time > time.Now().Add(time.Hour).UnixMilli() {
 		return
 	}
-	if c.setMain(m) {
+	changed := false
+	if m.ViaTime != 0 && m.ViaTime <= time.Now().Add(time.Hour).UnixMilli() {
+		changed = c.setTransport(m.Via, m.ViaTime)
+	}
+	if (m.Time != 0 && c.setMain(m)) || changed {
 		// Pass the news on to the devices that have not heard it.
 		for _, other := range c.pairedLinks() {
 			if other != l {

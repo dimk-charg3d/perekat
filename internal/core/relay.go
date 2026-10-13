@@ -110,7 +110,8 @@ func (c *Core) relayDial(s *relaySession, peer protocol.Identity) {
 		return
 	}
 	c.mu.Lock()
-	if d := c.devices[id]; (d != nil && d.link != nil) || c.dialing[id] {
+	// With the relay preferred, a direct link is no reason not to dial.
+	if d := c.devices[id]; (d != nil && d.link != nil && (d.link.Relayed || !c.preferRelay())) || c.dialing[id] {
 		c.mu.Unlock()
 		return
 	}

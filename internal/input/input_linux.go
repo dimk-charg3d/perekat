@@ -5,12 +5,16 @@ package input
 import (
 	"bytes"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
+
+	"github.com/charg3d/perekat/internal/pointer"
 )
 
 // Capture reads evdev devices directly and injection goes through uinput, so
@@ -29,6 +33,9 @@ const (
 	relY      = 0x01
 	relHWheel = 0x06
 	relWheel  = 0x08
+
+	relWheelHiRes  = 0x0b
+	relHWheelHiRes = 0x0c
 
 	absX = 0x00
 	absY = 0x01
@@ -96,6 +103,8 @@ func evIOCGAbs(axis uintptr) uintptr     { return 0x80184540 + axis }
 type uinputInjector struct {
 	mu sync.Mutex
 	f  *os.File
+	// scroll and hscroll hold fine wheel movement short of a notch.
+	scroll, hscroll int
 }
 
 // NewInjector creates a virtual mouse.
@@ -116,6 +125,7 @@ func NewInjector() (Injector, error) {
 		{uiSetKeyBit, btnLeft}, {uiSetKeyBit, btnRight}, {uiSetKeyBit, btnMiddle},
 		{uiSetKeyBit, btnSide}, {uiSetKeyBit, btnExtra},
 		{uiSetRelBit, relX}, {uiSetRelBit, relY}, {uiSetRelBit, relWheel}, {uiSetRelBit, relHWheel},
+		{uiSetRelBit, relWheelHiRes}, {uiSetRelBit, relHWheelHiRes},
 	}
 	// Every key of a keyboard, for a keyboard shared with another computer;
 	// the kernel repeats the ones held down.
@@ -147,6 +157,18 @@ func (u *uinputInjector) Inject(e Event) error {
 	add(evRel, relY, e.DY)
 	add(evRel, relWheel, e.Wheel)
 	add(evRel, relHWheel, e.HWheel)
+	if e.Scroll != 0 || e.HScroll != 0 {
+		// Fine movement for programs that scroll smoothly, and whole notches,
+		// as they add up, for those that do not.
+		add(evRel, relWheelHiRes, e.Scroll)
+		add(evRel, relHWheelHiRes, e.HScroll)
+		u.scroll += e.Scroll
+		u.hscroll += e.HScroll
+		add(evRel, relWheel, u.scroll/120)
+		add(evRel, relHWheel, u.hscroll/120)
+		u.scroll %= 120
+		u.hscroll %= 120
+	}
 	for code, name := range buttonCodes {
 		if name == e.Button {
 			pressed := 0
@@ -307,20 +329,79 @@ func readKeyboard(f *os.File, emit func(Event), escape func()) {
 	}
 }
 
+// Touchpad geometry of a gesture, in pixels and time.
+const (
+	tapTime   = 230 * time.Millisecond
+	tapTravel = 14.0
+	// dragWait is how long a tap keeps the button down, waiting for the
+	// finger to come back and drag.
+	dragWait = 180 * time.Millisecond
+	// scrollUnits is how much fine wheel movement a pixel of two-finger
+	// travel gives; 120 make a notch.
+	scrollUnits = 3.0
+)
+
+const (
+	btnTouch         = 0x14a
+	btnToolDoubleTap = 0x14d
+	btnToolTripleTap = 0x14e
+	btnToolQuadTap   = 0x14f
+)
+
+// readDevice turns what a mouse or a touchpad reports into events. For a
+// touchpad it does what the system would have done had the touchpad not
+// been taken away from it: one finger moves the pointer, a tap clicks, two
+// fingers scroll and tap for the right button, three tap for the middle
+// one, and a tap followed by a touch drags.
 func readDevice(f *os.File, kind deviceKind, scale float64, emit func(Event)) {
 	var (
-		motion         Event
-		lastX, lastY   int32
-		haveX, haveY   bool
-		fracX, fracY   float64
-		buf            = make([]byte, rawEventSize*64)
-		flushIfPending = func() {
-			if motion != (Event{}) {
-				emit(motion)
-				motion = Event{}
-			}
-		}
+		buf              = make([]byte, rawEventSize*64)
+		mouseX, mouseY   float64 // what a mouse moved since the last report
+		wheel            Event
+		lastX, lastY     int32
+		haveX, haveY     bool
+		padX, padY       float64 // what a finger moved since the last report
+		fracX, fracY     float64 // movement not yet sent, less than a pixel
+		scrollX, scrollY float64
+		lastReport       time.Time
+
+		tools    = map[uint16]bool{}
+		touching bool
+		downAt   time.Time
+		travel   float64
+		most     int
+		pressed  int // physical buttons held
+		dragging bool
+		release  *time.Timer // lets go of the button a tap pressed
+		natural  = pointer.Option("input:touchpad:natural_scroll") != 0
 	)
+	fingers := func() int {
+		switch {
+		case tools[btnToolQuadTap]:
+			return 4
+		case tools[btnToolTripleTap]:
+			return 3
+		case tools[btnToolDoubleTap]:
+			return 2
+		case tools[btnToolFinger]:
+			return 1
+		}
+		return 0
+	}
+	click := func(button string, down bool) { emit(Event{Button: button, Pressed: down}) }
+	move := func(dx, dy float64, now time.Time) {
+		dt := now.Sub(lastReport)
+		lastReport = now
+		ax, ay := accelerate(dx, dy, dt)
+		fracX += ax
+		fracY += ay
+		ix, iy := int(fracX), int(fracY)
+		fracX -= float64(ix)
+		fracY -= float64(iy)
+		if ix != 0 || iy != 0 {
+			emit(Event{DX: ix, DY: iy})
+		}
+	}
 	for {
 		n, err := f.Read(buf)
 		if err != nil {
@@ -332,21 +413,72 @@ func readDevice(f *os.File, kind deviceKind, scale float64, emit func(Event)) {
 			case evRel:
 				switch ev.Code {
 				case relX:
-					motion.DX += int(ev.Value)
+					mouseX += float64(ev.Value)
 				case relY:
-					motion.DY += int(ev.Value)
+					mouseY += float64(ev.Value)
 				case relWheel:
-					motion.Wheel += int(ev.Value)
+					wheel.Wheel += int(ev.Value)
 				case relHWheel:
-					motion.HWheel += int(ev.Value)
+					wheel.HWheel += int(ev.Value)
 				}
 			case evKey:
-				// A finger landing or lifting restarts touchpad tracking, so the
-				// pointer does not jump by the distance between two touches.
-				haveX, haveY = false, false
 				if name, ok := buttonCodes[ev.Code]; ok && ev.Value != 2 {
-					flushIfPending()
-					emit(Event{Button: name, Pressed: ev.Value == 1})
+					if ev.Value == 1 {
+						pressed++
+					} else if pressed > 0 {
+						pressed--
+					}
+					click(name, ev.Value == 1)
+					continue
+				}
+				if kind != kindTouchpad {
+					continue
+				}
+				switch ev.Code {
+				case btnToolFinger, btnToolDoubleTap, btnToolTripleTap, btnToolQuadTap:
+					tools[ev.Code] = ev.Value != 0
+					most = max(most, fingers())
+					// Another finger landing moves the reported position: start
+					// measuring again, so the pointer does not jump.
+					haveX, haveY = false, false
+				case btnTouch:
+					haveX, haveY = false, false
+					if ev.Value != 0 {
+						touching, downAt, travel, most = true, time.Now(), 0, fingers()
+						// A touch right after a tap takes over the button the tap
+						// is still holding down: that is a drag.
+						if release != nil && release.Stop() {
+							dragging = true
+						}
+						release = nil
+						continue
+					}
+					touching = false
+					wasTap := time.Since(downAt) < tapTime && travel < tapTravel && pressed == 0
+					if dragging {
+						dragging = false
+						click("left", false)
+						if wasTap {
+							// Two taps in a row: a double click.
+							click("left", true)
+							click("left", false)
+						}
+						continue
+					}
+					if !wasTap {
+						continue
+					}
+					switch most {
+					case 1:
+						click("left", true)
+						release = time.AfterFunc(dragWait, func() { click("left", false) })
+					case 2:
+						click("right", true)
+						click("right", false)
+					case 3:
+						click("middle", true)
+						click("middle", false)
+					}
 				}
 			case evAbs:
 				if kind != kindTouchpad {
@@ -355,25 +487,51 @@ func readDevice(f *os.File, kind deviceKind, scale float64, emit func(Event)) {
 				switch ev.Code {
 				case absX:
 					if haveX {
-						fracX += float64(ev.Value-lastX) * scale
+						padX += float64(ev.Value-lastX) * scale
 					}
 					lastX, haveX = ev.Value, true
 				case absY:
 					if haveY {
-						fracY += float64(ev.Value-lastY) * scale
+						padY += float64(ev.Value-lastY) * scale
 					}
 					lastY, haveY = ev.Value, true
 				}
 			case evSyn:
-				if dx := int(fracX); dx != 0 {
-					motion.DX += dx
-					fracX -= float64(dx)
+				now := time.Now()
+				if mouseX != 0 || mouseY != 0 {
+					move(mouseX, mouseY, now)
+					mouseX, mouseY = 0, 0
 				}
-				if dy := int(fracY); dy != 0 {
-					motion.DY += dy
-					fracY -= float64(dy)
+				if wheel != (Event{}) {
+					emit(wheel)
+					wheel = Event{}
 				}
-				flushIfPending()
+				if padX == 0 && padY == 0 {
+					continue
+				}
+				dx, dy := padX, padY
+				padX, padY = 0, 0
+				if !touching {
+					continue
+				}
+				travel += math.Abs(dx) + math.Abs(dy)
+				if fingers() >= 2 && pressed == 0 && !dragging {
+					// Two fingers scroll. With natural scrolling the page
+					// follows the fingers; otherwise it goes the other way.
+					if natural {
+						dx, dy = -dx, -dy
+					}
+					scrollX += dx * scrollUnits
+					scrollY -= dy * scrollUnits
+					sx, sy := int(scrollX), int(scrollY)
+					scrollX -= float64(sx)
+					scrollY -= float64(sy)
+					if sx != 0 || sy != 0 {
+						emit(Event{HScroll: sx, Scroll: sy})
+					}
+					continue
+				}
+				move(dx, dy, now)
 			}
 		}
 	}

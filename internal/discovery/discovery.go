@@ -127,6 +127,17 @@ func SetLocalNets(nets []*net.IPNet) {
 	hostNets, hostNetsOK = nets, true
 }
 
+// LocalIPs returns the addresses this device has on its local networks.
+func LocalIPs() []net.IP {
+	var out []net.IP
+	for _, n := range localNets() {
+		if ip := n.IP.To4(); ip != nil && ip.IsPrivate() {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
 // localNets returns the addresses of this device with their network masks.
 func localNets() []*net.IPNet {
 	netsMu.Lock()
