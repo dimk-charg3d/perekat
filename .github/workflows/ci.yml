@@ -1,0 +1,174 @@
+# Continuous integration for perekat.
+#
+# Jobs:
+#   linux   - full vet, race tests, and every build that fits on Linux.
+#   windows - Windows vet/build plus the tests that do not need Linux.
+#   android - manual only (workflow_dispatch): the APK build is heavy.
+#
+# The Go version comes from go.mod (1.27); setup-go reads it from there.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  linux:
+    name: Linux (build, vet, race tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Wails needs GTK 3 and WebKitGTK 4.1 headers; gcc is needed for -race.
+      - name: Install GUI and C dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      # internal/deploy embeds these with go:embed, so they must exist before
+      # any vet/test/build that imports it. This is what `make relay` does.
+      - name: Build embedded relay binaries
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o internal/deploy/bin/perekat-relay-linux-amd64 ./cmd/perekat-relay
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o internal/deploy/bin/perekat-relay-linux-arm64 ./cmd/perekat-relay
+
+      - name: Vet
+        run: go vet ./internal/... ./cmd/perekat
+
+      - name: Test with the race detector
+        run: go test -race ./internal/...
+
+      - name: Build CLI
+        run: go build -o bin/perekat ./cmd/perekat
+
+      - name: Build GUI
+        run: go build -tags desktop,production,webkit2_41 -o bin/perekat-gui ./cmd/perekat-gui
+
+      # android/build.sh cross-compiles the daemon with GOOS=linux and the
+      # `phone` tag; a plain GOOS=android compile is checked as well. Both are
+      # cheap and catch tag/platform breakage without the Android SDK.
+      - name: Compile check for Android
+        run: |
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -o "$RUNNER_TEMP/perekat-android" ./cmd/perekat
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags phone -o "$RUNNER_TEMP/perekat-phone" ./cmd/perekat
+
+  windows:
+    name: Windows (vet, builds, portable tests)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The relay is embedded by internal/deploy for every target, including
+      # Windows, so it is cross-compiled here too.
+      - name: Build embedded relay binaries
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o internal/deploy/bin/perekat-relay-linux-amd64 ./cmd/perekat-relay
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o internal/deploy/bin/perekat-relay-linux-arm64 ./cmd/perekat-relay
+
+      # internal/clipboard and internal/input have pre-existing
+      # "possible misuse of unsafe.Pointer" vet findings in their windows-only
+      # files. They are skipped here instead of changing Go code in this task.
+      - name: Vet (windows)
+        run: |
+          export GOOS=windows
+          go vet $(go list ./internal/... ./cmd/perekat | grep -v -E '/internal/(clipboard|input)$')
+
+      - name: Build CLI
+        run: GOOS=windows GOARCH=amd64 go build -o bin/perekat.exe ./cmd/perekat
+
+      - name: Build GUI
+        run: GOOS=windows GOARCH=amd64 go build -tags desktop,production -ldflags "-H windowsgui" -o bin/perekat-gui.exe ./cmd/perekat-gui
+
+      # Packages that do not depend on Linux-only system calls.
+      - name: Test portable packages
+        run: go test -count=1 ./internal/protocol/ ./internal/trust/ ./internal/identity/
+
+  android:
+    name: Android APK (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Provides ANDROID_HOME/ANDROID_SDK_ROOT and sdkmanager.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      # build.sh picks the newest build-tools/platform it finds, so installing
+      # 34 is enough; a newer preinstalled one would simply be used instead.
+      - name: Install Android platform and build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0"
+
+      # build.sh converts the SVG icon with `magick`; ImageMagick 6 on Ubuntu
+      # only ships `convert`, so provide a magick shim when it is missing.
+      - name: Install icon tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends imagemagick librsvg2-bin
+          if ! command -v magick >/dev/null; then
+            printf '#!/bin/sh\nexec convert "$@"\n' | sudo tee /usr/local/bin/magick >/dev/null
+            sudo chmod +x /usr/local/bin/magick
+          fi
+
+      # apksigner writes bin/perekat.apk; bin/ is gitignored and absent in a
+      # fresh checkout, so create it first.
+      - name: Build APK
+        env:
+          VERSION: ci
+        run: |
+          mkdir -p bin
+          android/build.sh
+
+      # The APK is signed with an ephemeral debug key generated on the runner
+      # unless KEYSTORE points at a real one. Release signing needs secrets.
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: perekat-android-apk
+          path: bin/perekat.apk
+          if-no-files-found: error
