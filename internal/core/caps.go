@@ -80,12 +80,17 @@ func NewCaps(self []feature.Capability, limits Limits) Caps {
 	return c
 }
 
-// Negotiate resolves the capabilities shared with a peer. Without a
-// perekat.caps hello every feature defaults to version 1, so an older perekat
-// peer keeps working instead of being switched off. A hello from a device that
-// does not declare perekat.peer is ignored: foreign devices do not speak this
-// packet. Feature versions are the minimum of both sides; limits are clamped to
+// Negotiate resolves the capabilities shared with a peer. A device that does
+// not declare perekat.peer speaks another protocol: every feature is version 0
+// (disabled) and only its declared packet types are tracked in CanReceive and
+// CanSend. A perekat peer without a perekat.caps hello defaults every feature
+// to version 1, so an older perekat peer keeps working instead of being
+// switched off. When a hello is present the version of a feature is
+// min(local, hello) and a feature the hello omits is 0. Limits are clamped to
 // the smaller of the two, and an absent (zero) limit means "no statement".
+//
+// The feature version is a refinement, not a substitute for checking the
+// packet type: callers must still consult CanReceive before sending.
 func Negotiate(self []feature.Capability, id protocol.Identity, hello *Caps) PeerCaps {
 	p := PeerCaps{
 		CanReceive: make(map[string]bool, len(id.IncomingCapabilities)),
@@ -100,12 +105,16 @@ func Negotiate(self []feature.Capability, id protocol.Identity, hello *Caps) Pee
 		p.CanSend[typ] = true
 	}
 
-	if !speaksPerekat(id) {
+	perekat := speaksPerekat(id)
+	if !perekat {
 		hello = nil
 	}
 
 	for _, cap := range self {
-		remote := 1 // peers without caps negotiate at the base version
+		remote := 0 // foreign peers support no perekat feature
+		if perekat {
+			remote = 1 // perekat peers without caps negotiate at the base version
+		}
 		if hello != nil {
 			remote = hello.Features[cap.Name]
 		}

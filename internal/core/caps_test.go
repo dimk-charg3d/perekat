@@ -107,20 +107,57 @@ func TestPeerCapsSupports(t *testing.T) {
 	}
 }
 
+func TestNegotiateForeignPeerHasNoFeatures(t *testing.T) {
+	self := []feature.Capability{
+		{Name: "compute", Version: feature.Version{Major: 3}},
+		{Name: "mcp", Version: feature.Version{Major: 2}},
+	}
+	peer := Negotiate(self, protocol.Identity{}, nil)
+	if len(peer.Features) != len(self) {
+		t.Fatalf("features = %v, want one entry per local feature", peer.Features)
+	}
+	for _, cap := range self {
+		if got := peer.Features[cap.Name]; got != 0 {
+			t.Errorf("%s = %d, want 0 for a peer that does not speak perekat", cap.Name, got)
+		}
+		if peer.Supports(cap.Name, 1) {
+			t.Errorf("%s should be disabled for a foreign peer", cap.Name)
+		}
+	}
+}
+
 func TestNegotiateIgnoresCapsFromForeignPeer(t *testing.T) {
 	self := []feature.Capability{
 		{Name: "compute", Version: feature.Version{Major: 3}},
 	}
 	hello := &Caps{
-		Features: map[string]int{"compute": 0},
+		Features: map[string]int{"compute": 3},
 		Limits:   Limits{MaxTasks: 1},
 	}
 	peer := Negotiate(self, protocol.Identity{}, hello)
-	if got := peer.Features["compute"]; got != 1 {
-		t.Fatalf("a foreign peer's caps must be ignored: compute = %d, want 1", got)
+	if got := peer.Features["compute"]; got != 0 {
+		t.Fatalf("a foreign peer's caps must be ignored: compute = %d, want 0", got)
 	}
 	if peer.Limits != DefaultLimits() {
 		t.Fatalf("a foreign peer's limits must be ignored: %+v", peer.Limits)
+	}
+}
+
+func TestNegotiatePerekatHelloOmitsFeature(t *testing.T) {
+	self := []feature.Capability{
+		{Name: "compute", Version: feature.Version{Major: 3}},
+		{Name: "mcp", Version: feature.Version{Major: 2}},
+	}
+	hello := &Caps{Features: map[string]int{"compute": 2}}
+	peer := Negotiate(self, perekatPeer(), hello)
+	if got := peer.Features["compute"]; got != 2 {
+		t.Fatalf("compute = %d, want min(3, 2) = 2", got)
+	}
+	if got := peer.Features["mcp"]; got != 0 {
+		t.Fatalf("mcp = %d, want 0 because the hello omitted it", got)
+	}
+	if peer.Supports("mcp", 1) {
+		t.Fatal("a feature absent from the hello must be disabled")
 	}
 }
 
