@@ -71,9 +71,18 @@ type Connector interface {
 	Disconnected(Peer)
 }
 
-// Router registers packet handlers for packet types.
+// PacketRoute binds a packet type to the handler that consumes it.
+type PacketRoute struct {
+	Type    string
+	Handler PacketHandler
+}
+
+// Router registers packet handlers for packet types. PacketRoutes exposes the
+// routes a module declared so the registry can validate uniqueness and coverage
+// against PacketTypes at startup.
 type Router interface {
 	Handle(packetType string, h PacketHandler) error
+	PacketRoutes() []PacketRoute
 }
 
 // UIModule describes a module's UI entry point.
@@ -118,6 +127,9 @@ type Store interface {
 // TaskManager and StreamManager are placeholders for *task.Manager and
 // *stream.Manager. They stay empty until those packages define their API; any
 // concrete manager satisfies them.
+//
+// TODO(Task 6): narrow these to *task.Manager and *stream.Manager once
+// internal/task and internal/stream land.
 type TaskManager interface{}
 type StreamManager interface{}
 

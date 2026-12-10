@@ -1,8 +1,12 @@
 package feature
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +59,35 @@ type uiModule struct {
 
 func (m uiModule) UIManifest() UIModule { return m.ui }
 
+type packetRouteModule struct {
+	packetModule
+	routes []PacketRoute
+}
+
+func (m packetRouteModule) Handle(string, PacketHandler) error { return nil }
+func (m packetRouteModule) PacketRoutes() []PacketRoute        { return m.routes }
+
+type handlerFunc struct {
+	types []string
+	fn    func(context.Context, Packet) error
+}
+
+func (h handlerFunc) PacketTypes() []string { return h.types }
+func (h handlerFunc) HandlePacket(ctx context.Context, p Packet) error {
+	return h.fn(ctx, p)
+}
+
+type stopModule struct {
+	baseModule
+	stops   *[]string
+	stopErr error
+}
+
+func (m stopModule) Stop(context.Context) error {
+	*m.stops = append(*m.stops, m.name)
+	return m.stopErr
+}
+
 func mustPanic(t *testing.T, fn func()) {
 	t.Helper()
 	defer func() {
@@ -74,9 +107,7 @@ func TestRegisterAcceptsValidSet(t *testing.T) {
 		},
 		caps: []Capability{{Name: "battery", Version: Version{1, 0}, MinPeer: Version{1, 0}}},
 	}
-	if err := r.Register(m); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
+	r.Register(m)
 
 	h := r.PacketHandler()
 	if h == nil {
@@ -100,10 +131,8 @@ func TestRegisterRejectsDuplicatePacketType(t *testing.T) {
 	r := NewRegistry()
 	first := packetModule{baseModule: baseModule{name: "first", version: Version{1, 0}}, types: []string{"dup"}}
 	second := packetModule{baseModule: baseModule{name: "second", version: Version{1, 0}}, types: []string{"dup"}}
-	if err := r.Register(first); err != nil {
-		t.Fatalf("Register(first): %v", err)
-	}
-	mustPanic(t, func() { _ = r.Register(second) })
+	r.Register(first)
+	mustPanic(t, func() { r.Register(second) })
 }
 
 func TestRegisterRejectsDuplicateRoute(t *testing.T) {
@@ -117,10 +146,77 @@ func TestRegisterRejectsDuplicateRoute(t *testing.T) {
 		baseModule: baseModule{name: "second", version: Version{1, 0}},
 		routes:     []Route{{Method: "GET", Pattern: "/x", Handler: handler}},
 	}
-	if err := r.Register(first); err != nil {
-		t.Fatalf("Register(first): %v", err)
+	r.Register(first)
+	mustPanic(t, func() { r.Register(second) })
+}
+
+func TestRegisterAcceptsValidPacketRoutes(t *testing.T) {
+	r := NewRegistry()
+	var handled string
+	m := packetRouteModule{
+		packetModule: packetModule{
+			baseModule: baseModule{name: "router", version: Version{1, 0}},
+			types:      []string{"a", "b"},
+		},
+		routes: []PacketRoute{
+			{Type: "a", Handler: handlerFunc{
+				types: []string{"a"},
+				fn: func(context.Context, Packet) error {
+					handled = "a"
+					return nil
+				},
+			}},
+			{Type: "b", Handler: handlerFunc{
+				types: []string{"b"},
+				fn: func(context.Context, Packet) error {
+					handled = "b"
+					return nil
+				},
+			}},
+		},
 	}
-	mustPanic(t, func() { _ = r.Register(second) })
+	r.Register(m)
+
+	if err := r.PacketHandler().HandlePacket(context.Background(), Packet{Type: "a"}); err != nil {
+		t.Fatalf("HandlePacket(a): %v", err)
+	}
+	if handled != "a" {
+		t.Fatalf("handled = %q, want the route handler for a", handled)
+	}
+}
+
+func TestRegisterRejectsDuplicatePacketRoute(t *testing.T) {
+	r := NewRegistry()
+	handler := handlerFunc{types: []string{"a"}, fn: func(context.Context, Packet) error { return nil }}
+	m := packetRouteModule{
+		packetModule: packetModule{
+			baseModule: baseModule{name: "router", version: Version{1, 0}},
+			types:      []string{"a"},
+		},
+		routes: []PacketRoute{
+			{Type: "a", Handler: handler},
+			{Type: "a", Handler: handler},
+		},
+	}
+	mustPanic(t, func() { r.Register(m) })
+}
+
+func TestRegisterRejectsPacketRouteForUndeclaredType(t *testing.T) {
+	r := NewRegistry()
+	m := packetRouteModule{
+		packetModule: packetModule{
+			baseModule: baseModule{name: "router", version: Version{1, 0}},
+			types:      []string{"a"},
+		},
+		routes: []PacketRoute{{
+			Type: "b",
+			Handler: handlerFunc{
+				types: []string{"b"},
+				fn:    func(context.Context, Packet) error { return nil },
+			},
+		}},
+	}
+	mustPanic(t, func() { r.Register(m) })
 }
 
 func TestRegisterRejectsCapabilityWithoutPacketHandler(t *testing.T) {
@@ -129,7 +225,7 @@ func TestRegisterRejectsCapabilityWithoutPacketHandler(t *testing.T) {
 		baseModule: baseModule{name: "cap", version: Version{1, 0}},
 		caps:       []Capability{{Name: "cap", Version: Version{1, 0}, MinPeer: Version{1, 0}}},
 	}
-	mustPanic(t, func() { _ = r.Register(m) })
+	mustPanic(t, func() { r.Register(m) })
 }
 
 func TestRegisterRejectsCapabilityMinPeerAboveVersion(t *testing.T) {
@@ -141,17 +237,15 @@ func TestRegisterRejectsCapabilityMinPeerAboveVersion(t *testing.T) {
 		},
 		caps: []Capability{{Name: "cap", Version: Version{1, 0}, MinPeer: Version{2, 0}}},
 	}
-	mustPanic(t, func() { _ = r.Register(m) })
+	mustPanic(t, func() { r.Register(m) })
 }
 
 func TestRegisterRejectsDuplicateName(t *testing.T) {
 	r := NewRegistry()
 	first := baseModule{name: "same", version: Version{1, 0}}
 	second := baseModule{name: "same", version: Version{1, 0}}
-	if err := r.Register(first); err != nil {
-		t.Fatalf("Register(first): %v", err)
-	}
-	mustPanic(t, func() { _ = r.Register(second) })
+	r.Register(first)
+	mustPanic(t, func() { r.Register(second) })
 }
 
 func TestRegisterRejectsInvalidName(t *testing.T) {
@@ -159,7 +253,7 @@ func TestRegisterRejectsInvalidName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := NewRegistry()
 			mustPanic(t, func() {
-				_ = r.Register(baseModule{name: name, version: Version{1, 0}})
+				r.Register(baseModule{name: name, version: Version{1, 0}})
 			})
 		})
 	}
@@ -168,7 +262,7 @@ func TestRegisterRejectsInvalidName(t *testing.T) {
 func TestRegisterRejectsZeroMajorVersion(t *testing.T) {
 	r := NewRegistry()
 	mustPanic(t, func() {
-		_ = r.Register(baseModule{name: "zero", version: Version{0, 1}})
+		r.Register(baseModule{name: "zero", version: Version{0, 1}})
 	})
 }
 
@@ -182,10 +276,8 @@ func TestRegisterRejectsDuplicateUIID(t *testing.T) {
 		baseModule: baseModule{name: "second", version: Version{1, 0}},
 		ui:         UIModule{ID: "first", Title: "Second", Entry: "second.js"},
 	}
-	if err := r.Register(first); err != nil {
-		t.Fatalf("Register(first): %v", err)
-	}
-	mustPanic(t, func() { _ = r.Register(second) })
+	r.Register(first)
+	mustPanic(t, func() { r.Register(second) })
 }
 
 func TestRegisterRejectsUIMismatchedID(t *testing.T) {
@@ -194,7 +286,54 @@ func TestRegisterRejectsUIMismatchedID(t *testing.T) {
 		baseModule: baseModule{name: "battery", version: Version{1, 0}},
 		ui:         UIModule{ID: "other", Title: "Battery", Entry: "battery.js"},
 	}
-	mustPanic(t, func() { _ = r.Register(m) })
+	mustPanic(t, func() { r.Register(m) })
+}
+
+func TestStopAllStopsInReverseRegistrationOrder(t *testing.T) {
+	r := NewRegistry()
+	var stops []string
+	for _, name := range []string{"first", "second", "third"} {
+		r.Register(stopModule{
+			baseModule: baseModule{name: name, version: Version{1, 0}},
+			stops:      &stops,
+		})
+	}
+
+	if err := r.StopAll(context.Background()); err != nil {
+		t.Fatalf("StopAll: %v", err)
+	}
+	want := []string{"third", "second", "first"}
+	if strings.Join(stops, ",") != strings.Join(want, ",") {
+		t.Fatalf("stop order = %v, want %v", stops, want)
+	}
+}
+
+func TestStopAllLogsErrorAndKeepsStopping(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+
+	r := NewRegistry()
+	var stops []string
+	for _, m := range []stopModule{
+		{baseModule: baseModule{name: "first", version: Version{1, 0}}, stops: &stops},
+		{baseModule: baseModule{name: "failing", version: Version{1, 0}}, stops: &stops, stopErr: errors.New("boom")},
+		{baseModule: baseModule{name: "third", version: Version{1, 0}}, stops: &stops},
+	} {
+		r.Register(m)
+	}
+
+	if err := r.StopAll(context.Background()); err != nil {
+		t.Fatalf("StopAll: %v", err)
+	}
+	want := []string{"third", "failing", "first"}
+	if strings.Join(stops, ",") != strings.Join(want, ",") {
+		t.Fatalf("stop order = %v, want %v", stops, want)
+	}
+	if !strings.Contains(logs.String(), "boom") {
+		t.Fatalf("stop error was not logged: %q", logs.String())
+	}
 }
 
 func TestVersionAtLeast(t *testing.T) {

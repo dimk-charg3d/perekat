@@ -25,6 +25,9 @@ type Registry struct {
 	packets     map[string]PacketHandler
 	packetOrder []string
 
+	packetRoutes     map[string]PacketHandler
+	packetRouteOwner map[string]string
+
 	routes    map[string]string // "METHOD pattern" -> module name
 	routeList []Route
 
@@ -37,17 +40,20 @@ type Registry struct {
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		names:    make(map[string]struct{}),
-		packets:  make(map[string]PacketHandler),
-		routes:   make(map[string]string),
-		capOwner: make(map[string]string),
-		uiIDs:    make(map[string]string),
+		names:            make(map[string]struct{}),
+		packets:          make(map[string]PacketHandler),
+		packetRoutes:     make(map[string]PacketHandler),
+		packetRouteOwner: make(map[string]string),
+		routes:           make(map[string]string),
+		capOwner:         make(map[string]string),
+		uiIDs:            make(map[string]string),
 	}
 }
 
-// Register validates m and adds it to the registry. It panics on a contract
-// violation or namespace conflict.
-func (r *Registry) Register(m Module) error {
+// Register validates m and adds it to the registry. It panics on contract
+// violations at startup: a bad module set is a programming error, not a runtime
+// condition.
+func (r *Registry) Register(m Module) {
 	if m == nil {
 		panic("feature: Register(nil)")
 	}
@@ -81,6 +87,31 @@ func (r *Registry) Register(m Module) error {
 				panic(fmt.Sprintf("feature: module %q declares packet type %q twice", name, typ))
 			}
 			seen[typ] = struct{}{}
+		}
+	}
+
+	declaredPackets := make(map[string]struct{}, len(packetTypes))
+	for _, typ := range packetTypes {
+		declaredPackets[typ] = struct{}{}
+	}
+	var packetRoutes []PacketRoute
+	if router, hasRouter := m.(Router); hasRouter {
+		packetRoutes = router.PacketRoutes()
+		seen := make(map[string]struct{}, len(packetRoutes))
+		for _, route := range packetRoutes {
+			if route.Type == "" {
+				panic(fmt.Sprintf("feature: module %q has a packet route with an empty type", name))
+			}
+			if route.Handler == nil {
+				panic(fmt.Sprintf("feature: module %q packet route %q has a nil handler", name, route.Type))
+			}
+			if _, dup := seen[route.Type]; dup {
+				panic(fmt.Sprintf("feature: module %q declares packet route %q twice", name, route.Type))
+			}
+			if _, ok := declaredPackets[route.Type]; !ok {
+				panic(fmt.Sprintf("feature: module %q packet route %q is not among its PacketTypes", name, route.Type))
+			}
+			seen[route.Type] = struct{}{}
 		}
 	}
 
@@ -145,6 +176,12 @@ func (r *Registry) Register(m Module) error {
 				typ, owner, name))
 		}
 	}
+	for _, route := range packetRoutes {
+		if owner, dup := r.packetRouteOwner[route.Type]; dup {
+			panic(fmt.Sprintf("feature: packet route %q registered by both %q and %q",
+				route.Type, owner, name))
+		}
+	}
 	for _, route := range routes {
 		key := route.Method + " " + route.Pattern
 		if owner, dup := r.routes[key]; dup {
@@ -170,6 +207,10 @@ func (r *Registry) Register(m Module) error {
 		r.packets[typ] = packetHandler
 		r.packetOrder = append(r.packetOrder, typ)
 	}
+	for _, route := range packetRoutes {
+		r.packetRoutes[route.Type] = route.Handler
+		r.packetRouteOwner[route.Type] = name
+	}
 	for _, route := range routes {
 		r.routes[route.Method+" "+route.Pattern] = name
 		r.routeList = append(r.routeList, route)
@@ -181,8 +222,6 @@ func (r *Registry) Register(m Module) error {
 	if hasUI {
 		r.uiIDs[ui.ID] = name
 	}
-
-	return nil
 }
 
 // InitAll calls Init on modules in registration order.
@@ -234,7 +273,10 @@ func (r *Registry) PacketTypes() []string {
 // HandlePacket dispatches p to the module that declared its type.
 func (r *Registry) HandlePacket(ctx context.Context, p Packet) error {
 	r.mu.RLock()
-	h, ok := r.packets[p.Type]
+	h, ok := r.packetRoutes[p.Type]
+	if !ok {
+		h, ok = r.packets[p.Type]
+	}
 	r.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("feature: no handler for packet type %q", p.Type)
