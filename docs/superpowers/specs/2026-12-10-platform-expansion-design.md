@@ -143,13 +143,13 @@ type Host interface {
 type Registry struct{ /* ... */ }
 
 func NewRegistry() *Registry
-func (r *Registry) Register(m Module) error
+func (r *Registry) Register(m Module)
 func (r *Registry) InitAll(h Host) error
 func (r *Registry) StartAll(ctx context.Context) error
 func (r *Registry) StopAll(ctx context.Context) error
 ```
 
-`Register` валидирует и возвращает ошибку с именем модуля и конфликтом:
+`Register` валидирует набор модулей и паникует при нарушении контракта: неверный набор модулей — это ошибка программиста при сборке, а не состояние во время работы. Сообщение паники называет модуль и конфликт:
 
 1. `Name()` непустой, уникальный, соответствует `^[a-z][a-z0-9-]{1,31}$`.
 2. `Version().Major >= 1`.
@@ -166,9 +166,7 @@ for _, m := range []feature.Module{
 	battery.New(), ping.New(), clipboard.New(), input.New(),
 	files.New(), compute.New(), mcp.New(),
 } {
-	if err := reg.Register(m); err != nil {
-		return fail(err)
-	}
+	reg.Register(m)
 }
 if err := reg.InitAll(host); err != nil {
 	return fail(err)
