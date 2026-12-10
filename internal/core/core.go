@@ -272,8 +272,14 @@ func (c *Core) attach(l *link.Link) {
 		}
 	}
 	d.link, d.identity, d.addr = l, l.Peer, l.RemoteIP()
-	// Capabilities are negotiated again on every link.
-	d.caps = PeerCaps{}
+	// Capabilities are negotiated again on every link. A perekat peer that
+	// never sends perekat.caps keeps the base version; a foreign peer has no
+	// perekat features at all.
+	if speaksPerekat(l.Peer) {
+		d.caps = Negotiate(LocalCapabilities(), l.Peer, nil)
+	} else {
+		d.caps = PeerCaps{}
+	}
 	// A pairing in progress survives the device reconnecting.
 	if fresh {
 		d.setState(pairNone, 0)

@@ -2,6 +2,7 @@ package core
 
 import (
 	"testing"
+	"time"
 
 	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/protocol"
@@ -13,6 +14,10 @@ func perekatPeer(types ...string) protocol.Identity {
 		types = []string{protocol.TypePeer}
 	}
 	return protocol.Identity{
+		DeviceID:             testPeerID,
+		DeviceName:           "Peer",
+		DeviceType:           "desktop",
+		ProtocolVersion:      protocol.Version,
 		IncomingCapabilities: types,
 		OutgoingCapabilities: types,
 	}
@@ -172,5 +177,182 @@ func TestNegotiateTracksDirectionalCapabilities(t *testing.T) {
 	}
 	if peer.CanSend[protocol.TypePing] {
 		t.Fatal("the peer did not announce it can send ping")
+	}
+}
+
+func TestAttachInitializesCapsForPerekatPeer(t *testing.T) {
+	c := newTestCore(t)
+	peer := perekatPeer()
+	ours, _ := connectTestLink(t, c, peer)
+	c.attach(ours)
+
+	c.mu.Lock()
+	d := c.devices[testPeerID]
+	caps := d.caps
+	c.mu.Unlock()
+	if !caps.Supports("clipboard", 1) {
+		t.Fatalf("an old perekat peer should start at version 1, got %v", caps.Features)
+	}
+}
+
+func TestHandleCapsStoresCapsForCurrentLink(t *testing.T) {
+	c := newTestCore(t)
+	peer := perekatPeer()
+	ours, _ := connectTestLink(t, c, peer)
+	d := &device{identity: peer, link: ours}
+	c.mu.Lock()
+	c.devices[testPeerID] = d
+	c.mu.Unlock()
+
+	p, err := protocol.New(protocol.TypeCaps, Caps{
+		V:        CapsVersion,
+		Features: map[string]int{"clipboard": 2},
+		Limits:   Limits{MaxTasks: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handleCaps(ours, p)
+
+	c.mu.Lock()
+	caps := d.caps
+	c.mu.Unlock()
+	if !caps.Supports("clipboard", 1) {
+		t.Fatalf("clipboard was not negotiated: %v", caps.Features)
+	}
+	if caps.Limits.MaxTasks != 3 {
+		t.Fatalf("MaxTasks = %d, want 3", caps.Limits.MaxTasks)
+	}
+}
+
+func TestHandleCapsIgnoresStaleLink(t *testing.T) {
+	c := newTestCore(t)
+	peer := perekatPeer()
+	current, _ := connectTestLink(t, c, peer)
+	stale, _ := connectTestLink(t, c, peer)
+	want := Negotiate(LocalCapabilities(), peer, nil)
+	d := &device{identity: peer, link: current, caps: want}
+	c.mu.Lock()
+	c.devices[testPeerID] = d
+	c.mu.Unlock()
+
+	p, err := protocol.New(protocol.TypeCaps, Caps{
+		V:      CapsVersion,
+		Limits: Limits{MaxTasks: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handleCaps(stale, p)
+
+	c.mu.Lock()
+	caps := d.caps
+	c.mu.Unlock()
+	if caps.Limits != want.Limits {
+		t.Fatalf("caps changed by a stale link: %+v, want %+v", caps.Limits, want.Limits)
+	}
+}
+
+func TestReadLoopClearsCapsOnDisconnect(t *testing.T) {
+	c := newTestCore(t)
+	peer := perekatPeer()
+	ours, theirs := connectTestLink(t, c, peer)
+	d := &device{identity: peer, link: ours, caps: Negotiate(LocalCapabilities(), peer, nil)}
+	c.mu.Lock()
+	c.devices[testPeerID] = d
+	c.mu.Unlock()
+
+	go c.readLoop(ours)
+	theirs.Close()
+	select {
+	case <-ours.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the read loop did not stop")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		c.mu.Lock()
+		caps, connected := d.caps, d.link != nil
+		c.mu.Unlock()
+		if !connected && len(caps.Features) == 0 && caps.Limits == (Limits{}) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("caps survived the disconnect: %+v", caps)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestHandleCapsRejectsNewerFormat(t *testing.T) {
+	c := newTestCore(t)
+	peer := perekatPeer()
+	ours, _ := connectTestLink(t, c, peer)
+	want := Negotiate(LocalCapabilities(), peer, nil)
+	d := &device{identity: peer, link: ours, caps: want}
+	c.mu.Lock()
+	c.devices[testPeerID] = d
+	c.mu.Unlock()
+
+	p, err := protocol.New(protocol.TypeCaps, Caps{
+		V:        CapsVersion + 1,
+		Features: map[string]int{"clipboard": 5},
+		Limits:   Limits{MaxTasks: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.handleCaps(ours, p)
+
+	c.mu.Lock()
+	caps := d.caps
+	c.mu.Unlock()
+	if caps.Limits != want.Limits {
+		t.Fatalf("a newer caps format was parsed: %+v, want %+v", caps.Limits, want.Limits)
+	}
+}
+
+func TestGreetCapsOnlyWhenAccepted(t *testing.T) {
+	c := newTestCore(t)
+	// The peer runs perekat but does not accept perekat.caps.
+	peer := protocol.Identity{
+		DeviceID:             testPeerID,
+		DeviceName:           "Peer",
+		DeviceType:           "desktop",
+		IncomingCapabilities: []string{protocol.TypePeer},
+		OutgoingCapabilities: []string{protocol.TypePeer},
+	}
+	ours, theirs := connectTestLink(t, c, peer)
+	c.greetCaps(ours)
+
+	sentinel, err := protocol.New(protocol.TypePing, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ours.Send(sentinel); err != nil {
+		t.Fatal(err)
+	}
+	p, err := theirs.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Type != protocol.TypePing {
+		t.Fatalf("greet sent %q to a peer that does not accept caps", p.Type)
+	}
+}
+
+func TestGreetCapsWhenAccepted(t *testing.T) {
+	c := newTestCore(t)
+	peer := perekatPeer(protocol.TypePeer, protocol.TypeCaps)
+	ours, theirs := connectTestLink(t, c, peer)
+	c.greetCaps(ours)
+
+	p, err := theirs.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Type != protocol.TypeCaps {
+		t.Fatalf("first packet = %q, want %q", p.Type, protocol.TypeCaps)
 	}
 }

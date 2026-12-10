@@ -42,6 +42,9 @@ type PeerCaps struct {
 }
 
 // Supports reports whether a feature was negotiated at least at version min.
+// It only refines what the peer announced: callers must also pass the
+// feature's MinPeer and check CanReceive or CanSend for the direction of the
+// packet before using it.
 func (p PeerCaps) Supports(feature string, min int) bool {
 	return p.Features[feature] >= min
 }
@@ -151,6 +154,10 @@ func (c *Core) handleCaps(l *link.Link, p protocol.Packet) {
 		c.log.Debug("bad caps packet", "device", l.Peer.DeviceName, "err", err)
 		return
 	}
+	if hello.V > CapsVersion {
+		c.log.Debug("ignored caps packet: newer format", "device", l.Peer.DeviceName, "v", hello.V, "max", CapsVersion)
+		return
+	}
 	peer := Negotiate(LocalCapabilities(), l.Peer, &hello)
 	c.mu.Lock()
 	if d := c.devices[l.Peer.DeviceID]; d != nil && d.link == l {
@@ -162,7 +169,7 @@ func (c *Core) handleCaps(l *link.Link, p protocol.Packet) {
 
 // greetCaps announces this side's capabilities to a perekat peer.
 func (c *Core) greetCaps(l *link.Link) {
-	if !speaksPerekat(l.Peer) {
+	if !speaksPerekat(l.Peer) || !accepts(l.Peer, protocol.TypeCaps) {
 		return
 	}
 	if err := send(l, protocol.TypeCaps, NewCaps(LocalCapabilities(), DefaultLimits())); err != nil {
