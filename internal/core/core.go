@@ -55,9 +55,10 @@ type device struct {
 
 	commands []Command // what the device offers to run
 	battery  *Battery
-	shares   []Share // the network folders the device offers
-	office   bool    // the device can convert documents for previews
-	pointer  bool    // the device can follow its pointer, for a shared mouse
+	shares   []Share  // the network folders the device offers
+	office   bool     // the device can convert documents for previews
+	pointer  bool     // the device can follow its pointer, for a shared mouse
+	caps     PeerCaps // negotiated features and limits of the current link
 }
 
 // DeviceInfo is the externally visible state of one device.
@@ -271,6 +272,8 @@ func (c *Core) attach(l *link.Link) {
 		}
 	}
 	d.link, d.identity, d.addr = l, l.Peer, l.RemoteIP()
+	// Capabilities are negotiated again on every link.
+	d.caps = PeerCaps{}
 	// A pairing in progress survives the device reconnecting.
 	if fresh {
 		d.setState(pairNone, 0)
@@ -323,6 +326,7 @@ func (c *Core) readLoop(l *link.Link) {
 	current := d != nil && d.link == l
 	if current {
 		d.link = nil
+		d.caps = PeerCaps{}
 		d.setState(pairNone, 0)
 		if c.remote != nil && c.remote.target == l.Peer.DeviceID {
 			c.stopRemote()
@@ -799,6 +803,7 @@ func (c *Core) greet(l *link.Link) {
 	if input.Supported && accepts(l.Peer, protocol.TypeInput) {
 		c.prepareInjector()
 	}
+	c.greetCaps(l)
 	c.greetClipboard(l)
 	c.sendCommandList(l)
 	if accepts(l.Peer, protocol.TypeRunRequest) {
