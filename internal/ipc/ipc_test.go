@@ -104,6 +104,21 @@ func wantStatus(t *testing.T, resp *http.Response, want int) {
 	}
 }
 
+func TestRoutesUnique(t *testing.T) {
+	c := newTestCore(t)
+	seen := make(map[string]bool)
+	for _, r := range routes(c) {
+		key := r.Method + " " + r.Pattern
+		if seen[key] {
+			t.Errorf("duplicate route %s", key)
+		}
+		seen[key] = true
+		if r.Handler == nil {
+			t.Errorf("route %s has no handler", key)
+		}
+	}
+}
+
 func TestSocketPath(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", dir)

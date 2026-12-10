@@ -19,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/link"
@@ -290,6 +289,7 @@ func (c *Core) attach(l *link.Link) {
 }
 
 func (c *Core) readLoop(l *link.Link) {
+	routes := c.packetRoutes()
 	for {
 		p, err := l.Receive()
 		if errors.Is(err, link.ErrMalformed) {
@@ -307,48 +307,15 @@ func (c *Core) readLoop(l *link.Link) {
 			c.log.Debug("ignored packet from an unpaired device", "device", l.Peer.DeviceName, "type", p.Type)
 			continue
 		}
-		switch p.Type {
-		case protocol.TypeInput:
-			c.handleInput(l, p)
-		case protocol.TypeClipboard, protocol.TypeClipboardConnect:
-			c.handleClipboard(l, p)
-		case protocol.TypeShare:
-			c.handleShare(l, p)
-		case protocol.TypeRunRequest:
-			c.handleRunRequest(l, p)
-		case protocol.TypeRunCommand:
-			c.handleCommandList(l, p)
-		case protocol.TypePing:
-			c.handlePing(l, p)
-		case protocol.TypeRing:
-			c.log.Info("asked to ring", "device", l.Peer.DeviceName)
-			go desktop.Ring()
-		case protocol.TypeBattery:
-			c.handleBattery(l, p)
-		case protocol.TypeFSRequest:
-			c.handleFSRequest(l, p)
-		case protocol.TypeFSResponse:
-			c.handleFSResponse(p)
-		case protocol.TypeShares:
-			c.handleShares(l, p)
-		case protocol.TypeClipImage:
-			c.handleClipImage(l, p)
-		case protocol.TypeNotification:
-			c.handleNotification(l, p)
-		case protocol.TypeKVM:
-			c.handleKVM(l, p)
-		case protocol.TypeMain:
-			c.handleMain(l, p)
-		case protocol.TypeAddrs:
-			c.handleAddrs(l, p)
-		case protocol.TypeLock:
-			c.log.Info("asked to lock", "device", l.Peer.DeviceName)
-			go desktop.Lock()
-		case protocol.TypeNotifyReply:
-			c.handleNotifyReply(p)
-		default:
-			c.log.Debug("unhandled packet", "device", l.Peer.DeviceName, "type", p.Type)
+		if h, ok := routes[p.Type]; ok {
+			h(l, p)
+			continue
 		}
+		if reason, ok := ignoredPackets[p.Type]; ok {
+			c.log.Debug("unhandled packet", "device", l.Peer.DeviceName, "type", p.Type, "reason", reason)
+			continue
+		}
+		c.log.Debug("unhandled packet", "device", l.Peer.DeviceName, "type", p.Type)
 	}
 	l.Close()
 	c.mu.Lock()

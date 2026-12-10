@@ -166,6 +166,21 @@ func TestCapabilityRoutingTable(t *testing.T) {
 	}
 }
 
+func TestPacketRoutesCoverCapabilities(t *testing.T) {
+	c := newTestCore(t)
+	routes := c.packetRoutes()
+	for _, typ := range protocol.Capabilities {
+		_, routed := routes[typ]
+		_, ignored := ignoredPackets[typ]
+		if !routed && !ignored {
+			t.Errorf("capability %s is neither routed nor explicitly ignored", typ)
+		}
+		if routed && ignored {
+			t.Errorf("capability %s is both routed and ignored", typ)
+		}
+	}
+}
+
 // TestReadLoopDropsUnpaired sends every capability that is safe to fake from
 // an unpaired peer and checks that readLoop logged each one as dropped. The
 // three that act on the machine when handled (ring, lock, ping) are left out:
