@@ -402,15 +402,15 @@ func (c *Core) handlePair(l *link.Link, p protocol.Packet) {
 		return
 	}
 
+	if skew := time.Now().Unix() - body.Timestamp; body.Timestamp == 0 || skew > maxClockSkew || skew < -maxClockSkew {
+		c.log.Warn("ignored pair request: clocks differ too much", "device", name)
+		return
+	}
 	// A request and an acceptance look the same on the wire, so a request from
 	// an already paired device cannot be auto-accepted without risking a loop.
 	// Drop the old pairing and ask the user again.
 	if paired {
 		c.forget(id)
-	}
-	if skew := time.Now().Unix() - body.Timestamp; body.Timestamp == 0 || skew > maxClockSkew || skew < -maxClockSkew {
-		c.log.Warn("ignored pair request: clocks differ too much", "device", name)
-		return
 	}
 	c.expire(d, d.setState(pairIncoming, body.Timestamp))
 	c.log.Info("pair request received; run `perekat pair` to accept", "device", name, "key", c.key(l, body.Timestamp))

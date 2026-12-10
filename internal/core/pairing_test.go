@@ -285,9 +285,9 @@ func TestPairClockSkew(t *testing.T) {
 	}
 }
 
-// A pair request with a bad clock from an already paired device forgets the
-// pairing before the timestamp is checked. This documents that order.
-func TestPairClockSkewFromPairedDeviceForgets(t *testing.T) {
+// A pair request with a bad clock from an already paired device must not
+// touch the pairing: the request is rejected before it can drop anything.
+func TestPairClockSkewKeepsPairedDevice(t *testing.T) {
 	c := newTestCore(t)
 	l := peerLink(t, c)
 	d := registerPeer(c, l)
@@ -295,8 +295,8 @@ func TestPairClockSkewFromPairedDeviceForgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Timestamp: 0}))
-	if _, paired := c.trust.Get(testPeerID); paired {
-		t.Fatal("the old pairing should be gone")
+	if _, paired := c.trust.Get(testPeerID); !paired {
+		t.Fatal("a request with a bad clock must not unpair the device")
 	}
 	if d.state != pairNone {
 		t.Fatalf("state = %v", d.state)
