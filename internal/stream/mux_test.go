@@ -380,6 +380,15 @@ func TestMuxPeerIDMonotonicAndNoReuse(t *testing.T) {
 	}
 }
 
+func TestMuxDataBeforeOpen(t *testing.T) {
+	la, lb := newPipePair()
+	testMux(t, lb, "b", "a", nil)
+	inject(t, la, Frame{Stream: 1, Kind: KindData, Seq: 1, Data: []byte("x")})
+	if f := readOut(t, la); f.Kind != KindReset {
+		t.Fatalf("got %s, want reset", f.Kind)
+	}
+}
+
 func TestMuxSequenceMismatch(t *testing.T) {
 	la, lb := newPipePair()
 	ma := testMux(t, la, "a", "b", nil)
@@ -627,5 +636,100 @@ func TestNewValidatesConfig(t *testing.T) {
 		if _, err := New(cfg); err == nil {
 			t.Errorf("config %d accepted", i)
 		}
+	}
+}
+
+// blockingLink blocks in Send until unblocked, so a test can control exactly
+// when the writer drains its queue.
+type blockingLink struct {
+	in      chan protocol.Packet
+	done    chan struct{}
+	once    sync.Once
+	started chan struct{}
+	start   sync.Once
+	release chan struct{}
+	rel     sync.Once
+
+	mu   sync.Mutex
+	sent []protocol.Packet
+}
+
+func newBlockingLink() *blockingLink {
+	return &blockingLink{
+		in:      make(chan protocol.Packet, 8),
+		done:    make(chan struct{}),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (l *blockingLink) Send(p protocol.Packet) error {
+	l.start.Do(func() { close(l.started) })
+	select {
+	case <-l.release:
+	case <-l.done:
+		return errors.New("link closed")
+	}
+	l.mu.Lock()
+	l.sent = append(l.sent, p)
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *blockingLink) Receive() (protocol.Packet, error) {
+	select {
+	case p := <-l.in:
+		return p, nil
+	case <-l.done:
+		return protocol.Packet{}, errors.New("link closed")
+	}
+}
+
+func (l *blockingLink) Done() <-chan struct{} { return l.done }
+func (l *blockingLink) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+func (l *blockingLink) unblock() { l.rel.Do(func() { close(l.release) }) }
+
+func TestMuxCloseWriteConcurrentPeerCloseNoLeak(t *testing.T) {
+	l := newBlockingLink()
+	m, err := New(Config{
+		Link: l,
+		Self: protocol.Identity{DeviceID: "a"},
+		Peer: protocol.Identity{DeviceID: "b"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	s, err := m.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-l.started // the writer is blocked sending the open frame
+
+	// Fill the bounded queue so CloseWrite blocks while enqueueing its frame.
+	f := Frame{Stream: s.ID(), Kind: KindWindow, Credit: 0}
+	for i := 0; i < cap(m.writer.q); i++ {
+		m.writer.q <- f
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.CloseWrite() }()
+	time.Sleep(50 * time.Millisecond) // let CloseWrite block on the full queue
+
+	// The peer close is processed while our close frame is still unqueued.
+	m.handleClose(Frame{Stream: s.ID(), Kind: KindClose, Seq: 1})
+
+	l.unblock()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CloseWrite did not return")
+	}
+	if m.lookup(s.ID()) != nil {
+		t.Fatal("stream leaked after concurrent close")
 	}
 }

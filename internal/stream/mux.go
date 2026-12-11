@@ -416,7 +416,16 @@ func (m *Mux) handleOpen(f Frame) {
 func (m *Mux) handleData(f Frame) {
 	s := m.lookup(f.Stream)
 	if s == nil {
-		// Late frame for a stream that is already gone.
+		m.mu.Lock()
+		last := m.lastPeer
+		m.mu.Unlock()
+		// A peer-parity id above every id seen so far was never opened:
+		// that is data before open. Anything else is a late frame for a
+		// stream that is already removed, and is ignored.
+		if (f.Stream%2 == 1) == m.peerOdd() && f.Stream > last {
+			m.sendReset(f.Stream, "protocol")
+			m.protocolViolation(nil, "protocol", fmt.Errorf("%w: data before open", ErrProtocol))
+		}
 		return
 	}
 	s.mu.Lock()
@@ -773,23 +782,26 @@ func (s *streamImpl) write(ctx context.Context, p []byte) (int, error) {
 func (s *streamImpl) CloseWrite() error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	// Mark the local side closed under the same lock that reads peerClosed,
+	// so a concurrent peer close cannot slip between the two and leave the
+	// stream in the map forever.
 	s.mu.Lock()
 	if s.localClosed {
 		s.mu.Unlock()
 		return nil
 	}
+	s.localClosed = true
 	seq := s.sendSeq + 1
 	both := s.peerClosed
+	s.signal()
 	s.mu.Unlock()
 
 	err := s.mux.sendFrame(s.mux.ctx, Frame{Stream: s.id, Kind: KindClose, Seq: seq})
-	s.mu.Lock()
-	s.localClosed = true
 	if err == nil {
+		s.mu.Lock()
 		s.sendSeq = seq
+		s.mu.Unlock()
 	}
-	s.signal()
-	s.mu.Unlock()
 	if both {
 		s.mux.remove(s.id, s)
 	}
