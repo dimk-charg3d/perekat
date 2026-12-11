@@ -22,6 +22,7 @@ var ignoredPackets = map[string]string{
 // the table and is not part of it.
 func (c *Core) packetRoutes() map[string]packetHandler {
 	return map[string]packetHandler{
+		protocol.TypeCaps:             c.handleCaps,
 		protocol.TypeInput:            c.handleInput,
 		protocol.TypeClipboard:        c.handleClipboard,
 		protocol.TypeClipboardConnect: c.handleClipboard,

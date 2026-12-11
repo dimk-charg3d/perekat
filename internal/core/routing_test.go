@@ -125,6 +125,7 @@ const (
 var capabilityRouting = map[string]capabilityRoute{
 	protocol.TypePeer:             deliberatelyIgnored, // marks a perekat device; never sent
 	protocol.TypeScroll:           deliberatelyIgnored, // marks fine wheel support; never sent
+	protocol.TypeCaps:             routed,
 	protocol.TypeInput:            routed,
 	protocol.TypeFSRequest:        routed,
 	protocol.TypeFSResponse:       routed,

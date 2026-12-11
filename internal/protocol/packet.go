@@ -32,6 +32,8 @@ const (
 	TypeInput = "perekat.input"
 	// TypePeer is never sent; listing it marks a device as running perekat.
 	TypePeer = "perekat.peer"
+	// TypeCaps negotiates the features and limits of two perekat devices.
+	TypeCaps = "perekat.caps"
 	// TypeFSRequest and TypeFSResponse let one perekat device browse the
 	// files of another.
 	TypeFSRequest  = "perekat.fs.request"
@@ -62,6 +64,7 @@ const (
 // implementations enable a feature only when both sides list its types.
 var Capabilities = []string{
 	TypePeer,
+	TypeCaps,
 	TypeInput,
 	TypeFSRequest,
 	TypeFSResponse,
