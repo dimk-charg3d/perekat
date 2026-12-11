@@ -222,6 +222,14 @@ func (l *Link) Send(p protocol.Packet) error {
 	return err
 }
 
+// SetWriteDeadline sets the deadline for future writes, or clears it when t is
+// the zero time. It takes the write mutex so it cannot race a Send.
+func (l *Link) SetWriteDeadline(t time.Time) error {
+	l.wmu.Lock()
+	defer l.wmu.Unlock()
+	return l.conn.SetWriteDeadline(t)
+}
+
 // ErrMalformed is returned by Receive for a packet that cannot be parsed. The
 // link stays usable.
 var ErrMalformed = errors.New("malformed packet")

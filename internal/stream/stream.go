@@ -68,6 +68,9 @@ type Config struct {
 	OnOpen     func(StreamInfo)
 	// WriteTimeout bounds one link write when the link supports deadlines.
 	WriteTimeout time.Duration
+	// IdleTimeout resets a stream with no data or window traffic for this
+	// long. Zero disables the reaper.
+	IdleTimeout time.Duration
 }
 
 // StreamError carries the stream id and a machine-readable code.

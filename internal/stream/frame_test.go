@@ -77,3 +77,24 @@ func TestFrameOversized(t *testing.T) {
 		t.Fatalf("got %v, want ErrFrameTooLarge", err)
 	}
 }
+
+func FuzzDecodeFrame(f *testing.F) {
+	f.Add([]byte(`{"stream":1,"kind":"data","seq":1,"data":"aGk="}`))
+	f.Add([]byte(`{"stream":2,"kind":"open","service":"compute.exec","credit":1024}`))
+	f.Add([]byte(`{"stream":3,"kind":"window","credit":-1}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		fr, err := DecodeFrame(data)
+		if err != nil {
+			return
+		}
+		if fr.Stream == 0 {
+			t.Fatal("accepted stream id 0")
+		}
+		if len(fr.Data) > MaxFrameData {
+			t.Fatalf("accepted %d bytes of data", len(fr.Data))
+		}
+		if _, err := EncodeFrame(fr); err != nil {
+			t.Fatalf("decoded frame does not re-encode: %v", err)
+		}
+	})
+}

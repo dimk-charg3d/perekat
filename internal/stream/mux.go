@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,11 +34,15 @@ type Mux struct {
 	errMu sync.Mutex
 	err   error
 
-	mu       sync.Mutex
-	streams  map[uint64]*streamImpl
-	handlers map[string]ServiceHandler
-	accept   chan *streamImpl
-	nextID   uint64
+	mu          sync.Mutex
+	streams     map[uint64]*streamImpl
+	handlers    map[string]ServiceHandler
+	accept      chan *streamImpl
+	nextID      uint64
+	lastPeer    uint64
+	vmu         sync.Mutex
+	violations  int
+	violationAt time.Time
 
 	writer *writer
 	wg     sync.WaitGroup
@@ -47,6 +52,12 @@ type Mux struct {
 func New(cfg Config) (*Mux, error) {
 	if cfg.Link == nil {
 		return nil, errors.New("stream: nil link")
+	}
+	if cfg.Self.DeviceID == "" || cfg.Peer.DeviceID == "" {
+		return nil, errors.New("stream: Self and Peer device ids are required")
+	}
+	if cfg.Self.DeviceID == cfg.Peer.DeviceID {
+		return nil, errors.New("stream: Self and Peer must be different devices")
 	}
 	if cfg.Window <= 0 {
 		cfg.Window = DefaultWindow
@@ -59,6 +70,9 @@ func New(cfg Config) (*Mux, error) {
 	}
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = 10 * time.Second
+	}
+	if cfg.IdleTimeout < 0 {
+		cfg.IdleTimeout = 0
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mux{
@@ -82,17 +96,22 @@ func New(cfg Config) (*Mux, error) {
 	m.wg.Add(2)
 	go func() { defer m.wg.Done(); m.writer.run() }()
 	go func() { defer m.wg.Done(); m.readLoop() }()
+	if cfg.IdleTimeout > 0 {
+		m.wg.Add(1)
+		go func() { defer m.wg.Done(); m.reapLoop() }()
+	}
 	return m, nil
 }
 
 func localFirstID(cfg Config) uint64 {
-	if cfg.Self.DeviceID != "" && cfg.Peer.DeviceID != "" {
-		if cfg.Self.DeviceID < cfg.Peer.DeviceID {
-			return 1 // odd
-		}
-		return 2 // even
+	if cfg.Self.DeviceID < cfg.Peer.DeviceID {
+		return 1 // odd
 	}
-	return 1
+	return 2 // even
+}
+
+func (m *Mux) peerOdd() bool {
+	return m.cfg.Self.DeviceID > m.cfg.Peer.DeviceID
 }
 
 // Done is closed when the mux stops.
@@ -172,8 +191,19 @@ func (m *Mux) Open(ctx context.Context, opts OpenOptions) (Stream, error) {
 // Accept returns the next stream opened by the peer that has no handler.
 func (m *Mux) Accept() (Stream, error) {
 	select {
+	case <-m.done:
+		return nil, m.Err()
+	default:
+	}
+	select {
 	case s := <-m.accept:
-		return s, nil
+		select {
+		case <-m.done:
+			s.abort(m.Err())
+			return nil, m.Err()
+		default:
+			return s, nil
+		}
 	case <-m.done:
 		return nil, m.Err()
 	}
@@ -189,21 +219,27 @@ func (m *Mux) Close() error {
 func (m *Mux) newStream(id uint64, service string, sendCredit, window int) *streamImpl {
 	ctx, cancel := context.WithCancel(m.ctx)
 	return &streamImpl{
-		mux:        m,
-		id:         id,
-		service:    service,
-		ctx:        ctx,
-		cancel:     cancel,
-		notify:     make(chan struct{}),
-		recvSeq:    1,
-		recvCredit: window,
-		window:     window,
-		sendCredit: sendCredit,
+		mux:          m,
+		id:           id,
+		service:      service,
+		ctx:          ctx,
+		cancel:       cancel,
+		notify:       make(chan struct{}),
+		lastActivity: time.Now(),
+		recvSeq:      1,
+		recvCredit:   window,
+		window:       window,
+		sendCredit:   sendCredit,
+		sendLimit:    sendCredit,
 	}
 }
 
 func (m *Mux) sendFrame(ctx context.Context, f Frame) error {
 	return m.writer.enqueue(ctx, f)
+}
+
+func (m *Mux) sendReset(id uint64, code string) {
+	_ = m.writer.tryEnqueue(Frame{Stream: id, Kind: KindReset, Error: code})
 }
 
 func (m *Mux) remove(id uint64, s *streamImpl) {
@@ -248,6 +284,32 @@ func (m *Mux) fail(err error) {
 	}
 }
 
+// noteViolation records a protocol violation and reports whether the peer has
+// crossed the limit of three per minute.
+func (m *Mux) noteViolation() bool {
+	m.vmu.Lock()
+	defer m.vmu.Unlock()
+	now := time.Now()
+	if m.violationAt.IsZero() || now.Sub(m.violationAt) > time.Minute {
+		m.violationAt = now
+		m.violations = 0
+	}
+	m.violations++
+	return m.violations >= 3
+}
+
+func (m *Mux) protocolViolation(s *streamImpl, code string, err error) {
+	if err == nil {
+		err = fmt.Errorf("%w: %s", ErrProtocol, code)
+	}
+	if s != nil {
+		_ = s.Reset(&StreamError{Stream: s.id, Code: code, Err: err})
+	}
+	if m.noteViolation() {
+		m.fail(err)
+	}
+}
+
 func (m *Mux) readLoop() {
 	for {
 		p, err := m.link.Receive()
@@ -260,8 +322,17 @@ func (m *Mux) readLoop() {
 		}
 		f, err := DecodeFrame(p.Body)
 		if err != nil {
-			m.fail(fmt.Errorf("%w: %v", ErrProtocol, err))
-			return
+			var partial struct {
+				Stream uint64 `json:"stream"`
+			}
+			_ = json.Unmarshal(p.Body, &partial)
+			if partial.Stream != 0 {
+				m.protocolViolation(m.lookup(partial.Stream), "protocol", fmt.Errorf("%w: %v", ErrProtocol, err))
+			} else if m.noteViolation() {
+				m.fail(fmt.Errorf("%w: %v", ErrProtocol, err))
+				return
+			}
+			continue
 		}
 		m.handleFrame(f)
 	}
@@ -284,22 +355,34 @@ func (m *Mux) handleFrame(f Frame) {
 
 func (m *Mux) handleOpen(f Frame) {
 	m.mu.Lock()
+	if f.Stream <= m.lastPeer || (f.Stream%2 == 1) != m.peerOdd() {
+		m.mu.Unlock()
+		m.sendReset(f.Stream, "protocol")
+		m.protocolViolation(nil, "protocol", fmt.Errorf("%w: invalid stream id %d", ErrProtocol, f.Stream))
+		return
+	}
 	if _, ok := m.streams[f.Stream]; ok {
 		m.mu.Unlock()
-		m.sendReset(f.Stream, "protocol", ErrProtocol)
+		m.sendReset(f.Stream, "protocol")
+		m.protocolViolation(nil, "protocol", fmt.Errorf("%w: duplicate stream %d", ErrProtocol, f.Stream))
 		return
 	}
-	if len(m.streams) >= m.cfg.MaxStreams {
-		m.mu.Unlock()
-		m.sendReset(f.Stream, "too_many_streams", ErrTooManyStreams)
-		return
-	}
+	m.lastPeer = f.Stream
+	m.mu.Unlock()
+
 	if m.cfg.Authorize != nil {
+		// Called without m.mu so the hook may use the mux itself.
 		if err := m.cfg.Authorize(m.cfg.Peer, f.Service); err != nil {
-			m.mu.Unlock()
-			m.sendReset(f.Stream, "unauthorized", err)
+			m.sendReset(f.Stream, "unauthorized")
 			return
 		}
+	}
+
+	m.mu.Lock()
+	if len(m.streams) >= m.cfg.MaxStreams {
+		m.mu.Unlock()
+		m.sendReset(f.Stream, "too_many_streams")
+		return
 	}
 	s := m.newStream(f.Stream, f.Service, f.Credit, m.cfg.Window)
 	m.streams[f.Stream] = s
@@ -326,14 +409,14 @@ func (m *Mux) handleOpen(f Frame) {
 	case <-m.done:
 		s.abort(ErrClosed)
 	default:
-		s.Reset(ErrTooManyStreams)
+		_ = s.Reset(ErrTooManyStreams)
 	}
 }
 
 func (m *Mux) handleData(f Frame) {
 	s := m.lookup(f.Stream)
 	if s == nil {
-		m.sendReset(f.Stream, "protocol", ErrProtocol)
+		// Late frame for a stream that is already gone.
 		return
 	}
 	s.mu.Lock()
@@ -342,16 +425,18 @@ func (m *Mux) handleData(f Frame) {
 		s.mu.Unlock()
 	case s.peerClosed:
 		s.mu.Unlock()
-		s.protocolReset("data after close")
+		m.protocolViolation(s, "protocol", fmt.Errorf("%w: data after close", ErrProtocol))
 	case f.Seq != s.recvSeq:
+		want := s.recvSeq
 		s.mu.Unlock()
-		s.protocolReset("sequence mismatch")
+		m.protocolViolation(s, "protocol", fmt.Errorf("%w: sequence %d, want %d", ErrProtocol, f.Seq, want))
 	case len(f.Data) > s.recvCredit:
 		s.mu.Unlock()
-		s.protocolReset("window exceeded")
+		m.protocolViolation(s, "window", ErrWindowExceeded)
 	default:
 		s.recvSeq++
 		s.recvCredit -= len(f.Data)
+		s.lastActivity = time.Now()
 		s.rbuf = append(s.rbuf, f.Data...)
 		s.signal()
 		s.mu.Unlock()
@@ -364,10 +449,21 @@ func (m *Mux) handleWindow(f Frame) {
 		return
 	}
 	s.mu.Lock()
-	if s.resetErr == nil && !s.localClosed {
-		s.sendCredit += f.Credit
-		s.signal()
+	if s.resetErr != nil || s.localClosed || f.Credit == 0 {
+		s.mu.Unlock()
+		return
 	}
+	if s.sendLimit == 0 {
+		s.sendLimit = f.Credit
+	}
+	if s.sendCredit < 0 || s.sendCredit > s.sendLimit || f.Credit > s.sendLimit-s.sendCredit {
+		s.mu.Unlock()
+		m.protocolViolation(s, "window", ErrWindowExceeded)
+		return
+	}
+	s.sendCredit += f.Credit
+	s.lastActivity = time.Now()
+	s.signal()
 	s.mu.Unlock()
 }
 
@@ -378,8 +474,9 @@ func (m *Mux) handleClose(f Frame) {
 	}
 	s.mu.Lock()
 	if f.Seq != s.recvSeq {
+		want := s.recvSeq
 		s.mu.Unlock()
-		s.protocolReset("close sequence mismatch")
+		m.protocolViolation(s, "protocol", fmt.Errorf("%w: close sequence %d, want %d", ErrProtocol, f.Seq, want))
 		return
 	}
 	if s.rerr == nil {
@@ -418,9 +515,34 @@ func (m *Mux) lookup(id uint64) *streamImpl {
 	return s
 }
 
-func (m *Mux) sendReset(id uint64, code string, err error) {
-	_ = m.writer.tryEnqueue(Frame{Stream: id, Kind: KindReset, Error: code})
-	_ = err
+func (m *Mux) reapLoop() {
+	every := m.cfg.IdleTimeout / 2
+	if every < 10*time.Millisecond {
+		every = 10 * time.Millisecond
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-m.done:
+			return
+		case now := <-t.C:
+			var idle []*streamImpl
+			m.mu.Lock()
+			for _, s := range m.streams {
+				s.mu.Lock()
+				last := s.lastActivity
+				s.mu.Unlock()
+				if now.Sub(last) >= m.cfg.IdleTimeout {
+					idle = append(idle, s)
+				}
+			}
+			m.mu.Unlock()
+			for _, s := range idle {
+				_ = s.Reset(&StreamError{Stream: s.id, Code: "timeout", Err: context.DeadlineExceeded})
+			}
+		}
+	}
 }
 
 // writer serialises all link writes. link.Send holds a single mutex with no
@@ -433,17 +555,22 @@ type writer struct {
 	fail     func(error)
 }
 
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
 func (w *writer) run() {
 	for {
 		select {
 		case <-w.done:
 			return
 		case f := <-w.q:
-			if d, ok := w.link.(interface{ SetWriteDeadline(time.Time) error }); ok && w.deadline > 0 {
+			d, hasDeadline := w.link.(writeDeadliner)
+			if hasDeadline && w.deadline > 0 {
 				_ = d.SetWriteDeadline(time.Now().Add(w.deadline))
 			}
 			err := w.link.Send(framePacket(f))
-			if d, ok := w.link.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			if hasDeadline {
 				_ = d.SetWriteDeadline(time.Time{})
 			}
 			if err != nil {
@@ -502,18 +629,21 @@ type streamImpl struct {
 	mu     sync.Mutex
 	notify chan struct{}
 
-	rbuf       []byte
-	rerr       error // io.EOF or a reset error, returned after rbuf drains
-	recvSeq    uint64
-	recvCredit int
-	consumed   int
-	window     int
-	peerClosed bool
+	rbuf         []byte
+	rerr         error // io.EOF or a reset error, returned after rbuf drains
+	recvSeq      uint64
+	recvCredit   int
+	consumed     int
+	window       int
+	peerClosed   bool
+	lastActivity time.Time
 
 	wmu         sync.Mutex
 	sendCredit  int
+	sendLimit   int
 	sendSeq     uint64
 	localClosed bool
+	fullClosed  bool
 
 	resetErr error
 }
@@ -619,14 +749,21 @@ func (s *streamImpl) write(ctx context.Context, p []byte) (int, error) {
 			n = s.mux.cfg.FrameData
 		}
 		chunk := append([]byte(nil), p[:n]...)
+		// Reserve credit before queueing so a fast peer window cannot look
+		// like an overrun, but only advance the sequence once the frame is in.
 		s.sendCredit -= n
-		s.sendSeq++
-		seq := s.sendSeq
+		seq := s.sendSeq + 1
 		s.mu.Unlock()
 
 		if err := s.mux.sendFrame(ctx, Frame{Stream: s.id, Kind: KindData, Seq: seq, Data: chunk}); err != nil {
+			s.mu.Lock()
+			s.sendCredit += n
+			s.mu.Unlock()
 			return total, err
 		}
+		s.mu.Lock()
+		s.sendSeq = seq
+		s.mu.Unlock()
 		total += n
 		p = p[n:]
 	}
@@ -641,29 +778,47 @@ func (s *streamImpl) CloseWrite() error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.localClosed = true
-	s.sendSeq++
-	seq := s.sendSeq
+	seq := s.sendSeq + 1
 	both := s.peerClosed
+	s.mu.Unlock()
+
+	err := s.mux.sendFrame(s.mux.ctx, Frame{Stream: s.id, Kind: KindClose, Seq: seq})
+	s.mu.Lock()
+	s.localClosed = true
+	if err == nil {
+		s.sendSeq = seq
+	}
 	s.signal()
 	s.mu.Unlock()
-	err := s.mux.sendFrame(s.mux.ctx, Frame{Stream: s.id, Kind: KindClose, Seq: seq})
 	if both {
 		s.mux.remove(s.id, s)
 	}
 	return err
 }
 
+// Close ends both directions. A peer that never closes back must not keep the
+// stream entry alive, so a full close resets the stream and removes it.
 func (s *streamImpl) Close() error {
-	err := s.CloseWrite()
+	s.wmu.Lock()
 	s.mu.Lock()
+	if s.fullClosed {
+		s.mu.Unlock()
+		s.wmu.Unlock()
+		return nil
+	}
+	s.fullClosed = true
+	s.localClosed = true
 	if s.rerr == nil {
 		s.rerr = io.EOF
 	}
+	s.cancel()
 	s.signal()
 	s.mu.Unlock()
-	s.cancel()
-	return err
+	s.wmu.Unlock()
+
+	s.mux.remove(s.id, s)
+	s.mux.writer.tryEnqueue(Frame{Stream: s.id, Kind: KindReset, Error: "closed"})
+	return nil
 }
 
 func (s *streamImpl) Reset(err error) error {
@@ -686,10 +841,6 @@ func (s *streamImpl) Reset(err error) error {
 	s.mux.remove(s.id, s)
 	s.mux.writer.tryEnqueue(Frame{Stream: s.id, Kind: KindReset, Error: code})
 	return nil
-}
-
-func (s *streamImpl) protocolReset(reason string) {
-	_ = s.Reset(&StreamError{Stream: s.id, Code: "protocol", Err: fmt.Errorf("%w: %s", ErrProtocol, reason)})
 }
 
 func (s *streamImpl) sendWindow(credit int) error {

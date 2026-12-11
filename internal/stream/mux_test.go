@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -330,5 +331,301 @@ func TestMuxWriteDeadlineApplied(t *testing.T) {
 			t.Fatal("write deadline was not cleared")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func inject(t *testing.T, from *fakeLink, f Frame) {
+	t.Helper()
+	if err := from.Send(framePacket(f)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readOut(t *testing.T, from *fakeLink) Frame {
+	t.Helper()
+	select {
+	case p := <-from.in:
+		f, err := DecodeFrame(p.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	case <-time.After(5 * time.Second):
+		t.Fatal("no outgoing frame")
+		return Frame{}
+	}
+}
+
+func TestMuxRejectsWrongParity(t *testing.T) {
+	la, lb := newPipePair()
+	testMux(t, lb, "b", "a", nil) // b > a, so the peer must use odd ids
+	inject(t, la, Frame{Stream: 2, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	if f := readOut(t, la); f.Kind != KindReset {
+		t.Fatalf("got %s, want reset", f.Kind)
+	}
+}
+
+func TestMuxPeerIDMonotonicAndNoReuse(t *testing.T) {
+	la, lb := newPipePair()
+	testMux(t, lb, "b", "a", nil)
+
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	if f := readOut(t, la); f.Kind != KindWindow {
+		t.Fatalf("first open answered with %s", f.Kind)
+	}
+	inject(t, la, Frame{Stream: 1, Kind: KindReset, Error: "test"})
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	if f := readOut(t, la); f.Kind != KindReset {
+		t.Fatalf("reused id answered with %s, want reset", f.Kind)
+	}
+}
+
+func TestMuxSequenceMismatch(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", nil)
+	mb := testMux(t, lb, "b", "a", nil)
+	sa, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	sb, _ := mb.Accept()
+
+	mb.handleFrame(Frame{Stream: sb.ID(), Kind: KindData, Seq: 99, Data: []byte("x")})
+	if _, err := sa.Read(make([]byte, 8)); !errors.Is(err, ErrStreamReset) {
+		t.Fatalf("got %v, want ErrStreamReset", err)
+	}
+}
+
+func TestMuxDataAfterClose(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", nil)
+	mb := testMux(t, lb, "b", "a", nil)
+	sa, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	sb, _ := mb.Accept()
+	sa.CloseWrite()
+
+	// Wait for the close to reach the peer.
+	sbi := sb.(*streamImpl)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sbi.mu.Lock()
+		closed := sbi.peerClosed
+		sbi.mu.Unlock()
+		if closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("close did not reach the peer")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	mb.handleFrame(Frame{Stream: sb.ID(), Kind: KindData, Seq: 2, Data: []byte("x")})
+	if _, err := sa.Read(make([]byte, 8)); !errors.Is(err, ErrStreamReset) {
+		t.Fatalf("got %v, want ErrStreamReset", err)
+	}
+}
+
+func TestMuxPeerExceedsWindow(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", func(c *Config) { c.Window = 8 })
+	mb := testMux(t, lb, "b", "a", func(c *Config) { c.Window = 8 })
+	sa, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	sb, _ := mb.Accept()
+
+	mb.handleFrame(Frame{Stream: sb.ID(), Kind: KindData, Seq: 1, Data: make([]byte, 9)})
+	if _, err := sa.Read(make([]byte, 8)); !errors.Is(err, ErrStreamReset) {
+		t.Fatalf("got %v, want ErrStreamReset", err)
+	}
+}
+
+func TestMuxWindowInflation(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", func(c *Config) { c.Window = 8 })
+	mb := testMux(t, lb, "b", "a", func(c *Config) { c.Window = 8 })
+	sa, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	sb, _ := mb.Accept()
+
+	if err := sb.(*streamImpl).sendWindow(1000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sa.Read(make([]byte, 8)); !errors.Is(err, ErrWindowExceeded) {
+		t.Fatalf("got %v, want ErrWindowExceeded", err)
+	}
+}
+
+func TestMuxWindowOverflow(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", func(c *Config) { c.Window = math.MaxInt })
+	mb := testMux(t, lb, "b", "a", func(c *Config) { c.Window = math.MaxInt })
+	sa, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	sb, _ := mb.Accept()
+
+	_ = sb.(*streamImpl).sendWindow(math.MaxInt)
+	_ = sb.(*streamImpl).sendWindow(math.MaxInt)
+	if _, err := sa.Read(make([]byte, 8)); !errors.Is(err, ErrWindowExceeded) {
+		t.Fatalf("got %v, want ErrWindowExceeded", err)
+	}
+}
+
+func TestMuxCloseRemovesStream(t *testing.T) {
+	la, _ := newPipePair()
+	ma := testMux(t, la, "a", "b", func(c *Config) { c.MaxStreams = 2 })
+	for i := 0; i < 6; i++ {
+		s, err := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("close %d: %v", i, err)
+		}
+	}
+}
+
+func TestMuxIdleReaper(t *testing.T) {
+	la, _ := newPipePair()
+	ma := testMux(t, la, "a", "b", func(c *Config) { c.IdleTimeout = 50 * time.Millisecond })
+	s, err := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Read(make([]byte, 1))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle stream was not reaped")
+	}
+}
+
+func TestMuxAcceptAfterClose(t *testing.T) {
+	la, lb := newPipePair()
+	mb := testMux(t, lb, "b", "a", nil)
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	_ = readOut(t, la) // the open was processed and answered
+	mb.Close()
+	if _, err := mb.Accept(); err == nil {
+		t.Fatal("Accept returned a stream after close")
+	}
+}
+
+func TestMuxCreditReturnThreshold(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", func(c *Config) { c.Window = 8 })
+	mb := testMux(t, lb, "b", "a", func(c *Config) { c.Window = 8 })
+	sa, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	sb, _ := mb.Accept()
+
+	if _, err := sa.Write(make([]byte, 6)); err != nil {
+		t.Fatal(err)
+	}
+	si := sa.(*streamImpl)
+	if _, err := sb.Read(make([]byte, 3)); err != nil {
+		t.Fatal(err)
+	}
+	si.mu.Lock()
+	credit := si.sendCredit
+	si.mu.Unlock()
+	if credit != 2 {
+		t.Fatalf("credit = %d before half the window was read", credit)
+	}
+	if _, err := sb.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		si.mu.Lock()
+		credit = si.sendCredit
+		si.mu.Unlock()
+		if credit == 6 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("credit = %d after half the window was read, want 6", credit)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestMuxStreamIsolation(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", func(c *Config) { c.Window = 4 })
+	mb := testMux(t, lb, "b", "a", func(c *Config) { c.Window = 4 })
+
+	s1a, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	s1b, _ := mb.Accept()
+	s2a, _ := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"})
+	s2b, _ := mb.Accept()
+
+	// s1 fills its window and blocks; nobody reads s1b.
+	go func() { _, _ = s1a.Write(make([]byte, 8)) }()
+	time.Sleep(50 * time.Millisecond)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s2a.Write([]byte("ok"))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a blocked stream stalled another stream")
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(s2b, buf); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != "ok" {
+		t.Fatalf("read %q", buf)
+	}
+	_ = s1b
+}
+
+func TestMuxAuthorizeOutsideLock(t *testing.T) {
+	la, lb := newPipePair()
+	var mb *Mux
+	var err error
+	mb, err = New(Config{
+		Link: lb,
+		Self: protocol.Identity{DeviceID: "b"},
+		Peer: protocol.Identity{DeviceID: "a"},
+		Authorize: func(peer protocol.Identity, service string) error {
+			// Handle takes the mux lock; this must not deadlock.
+			return mb.Handle("audit.hook", func(context.Context, Stream) error { return nil })
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	processed := make(chan struct{})
+	go func() {
+		inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+		_ = readOut(t, la)
+		close(processed)
+	}()
+	select {
+	case <-processed:
+		mb.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("Authorize ran under the mux lock")
+	}
+}
+
+func TestNewValidatesConfig(t *testing.T) {
+	la, _ := newPipePair()
+	bad := []Config{
+		{Link: la},
+		{Link: la, Self: protocol.Identity{DeviceID: "a"}},
+		{Link: la, Self: protocol.Identity{DeviceID: "a"}, Peer: protocol.Identity{DeviceID: "a"}},
+	}
+	for i, cfg := range bad {
+		if _, err := New(cfg); err == nil {
+			t.Errorf("config %d accepted", i)
+		}
 	}
 }
