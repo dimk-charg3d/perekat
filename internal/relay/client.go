@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net"
 	"strconv"
 	"sync"
@@ -18,7 +19,12 @@ import (
 	"github.com/charg3d/perekat/internal/protocol"
 )
 
-const dialTimeout = 10 * time.Second
+const (
+	dialTimeout  = 10 * time.Second
+	awaitTimeout = sessionTimeout + dialTimeout
+	// openWait is how long a stream another device asked for may take.
+	openWait = 30 * time.Second
+)
 
 // Client keeps a device connected to a relay server.
 type Client struct {
@@ -31,20 +37,94 @@ type Client struct {
 	// OnIncoming is called with a stream another device opened to us.
 	OnIncoming func(from, label string, conn net.Conn)
 
-	mu        sync.Mutex
-	connected bool
-	peers     map[string]protocol.Identity
-	expected  map[string]chan net.Conn
+	// DialTimeout, AwaitTimeout and OpenWait bound the network waits; zero
+	// uses the defaults. They exist so a hung relay cannot block the daemon.
+	DialTimeout  time.Duration
+	AwaitTimeout time.Duration
+	OpenWait     time.Duration
+
+	mu         sync.Mutex
+	connected  bool
+	peers      map[string]protocol.Identity
+	expected   map[string]chan net.Conn
+	latency    time.Duration
+	reconnects int
+	lastErr    error
+	lastErrAt  time.Time
+}
+
+// Status is a snapshot of the relay connection for diagnostics.
+type Status struct {
+	Connected   bool          `json:"connected"`
+	Peers       int           `json:"peers"`
+	Latency     time.Duration `json:"latency,omitempty"`
+	Reconnects  int           `json:"reconnects,omitempty"`
+	LastError   string        `json:"lastError,omitempty"`
+	LastErrorAt time.Time     `json:"lastErrorAt,omitempty"`
+}
+
+func (c *Client) dialTimeout() time.Duration {
+	if c.DialTimeout > 0 {
+		return c.DialTimeout
+	}
+	return dialTimeout
+}
+
+func (c *Client) awaitTimeout() time.Duration {
+	if c.AwaitTimeout > 0 {
+		return c.AwaitTimeout
+	}
+	return awaitTimeout
+}
+
+func (c *Client) openWait() time.Duration {
+	if c.OpenWait > 0 {
+		return c.OpenWait
+	}
+	return openWait
+}
+
+// Status reports the relay connection and the last failure.
+func (c *Client) Status() Status {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := Status{
+		Connected:  c.connected,
+		Peers:      len(c.peers),
+		Latency:    c.latency,
+		Reconnects: c.reconnects,
+	}
+	if c.lastErr != nil {
+		st.LastError = c.lastErr.Error()
+		st.LastErrorAt = c.lastErrAt
+	}
+	return st
+}
+
+// noteError records a failed session or stream.
+func (c *Client) noteError(err error) {
+	if err == nil {
+		return
+	}
+	c.mu.Lock()
+	c.lastErr, c.lastErrAt = err, time.Now()
+	c.mu.Unlock()
 }
 
 // Run stays connected to the server, reconnecting as needed, until ctx is cancelled.
 func (c *Client) Run(ctx context.Context) {
-	delay := time.Second
+	var delay time.Duration
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := c.session(ctx)
 		c.mu.Lock()
 		c.connected, c.peers = false, nil
+		if ctx.Err() == nil {
+			c.reconnects++
+			if err != nil {
+				c.lastErr, c.lastErrAt = err, time.Now()
+			}
+		}
 		c.mu.Unlock()
 		if ctx.Err() != nil {
 			return
@@ -53,19 +133,29 @@ func (c *Client) Run(ctx context.Context) {
 		if time.Since(started) > time.Minute {
 			delay = time.Second
 		}
+		if delay == 0 {
+			delay = time.Second
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case <-time.After(jittered(delay)):
 		}
 		delay = min(delay*2, 30*time.Second)
 	}
 }
 
+// jittered spreads a delay over [d/2, d), so reconnecting devices do not
+// hammer a relay that is coming back.
+func jittered(d time.Duration) time.Duration {
+	half := d / 2
+	return half + time.Duration(mrand.Int64N(int64(half)+1))
+}
+
 // dial opens an authenticated connection and sends the first message.
 func (c *Client) dial(ctx context.Context, first message) (net.Conn, error) {
 	d := tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: dialTimeout},
+		NetDialer: &net.Dialer{Timeout: c.dialTimeout()},
 		Config: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			// The server's certificate is self-signed; it is recognised by
@@ -84,7 +174,7 @@ func (c *Client) dial(ctx context.Context, first message) (net.Conn, error) {
 		return nil, err
 	}
 	first.Key = c.Config.Key
-	conn.SetDeadline(time.Now().Add(dialTimeout))
+	conn.SetDeadline(time.Now().Add(c.dialTimeout()))
 	if err := writeMessage(conn, first); err != nil {
 		conn.Close()
 		return nil, err
@@ -94,6 +184,7 @@ func (c *Client) dial(ctx context.Context, first message) (net.Conn, error) {
 }
 
 func (c *Client) session(ctx context.Context) error {
+	started := time.Now()
 	conn, err := c.dial(ctx, message{Op: "hello", Identity: &c.Self})
 	if err != nil {
 		return err
@@ -106,7 +197,7 @@ func (c *Client) session(ctx context.Context) error {
 		t := time.NewTicker(pingInterval)
 		defer t.Stop()
 		for range t.C {
-			conn.SetWriteDeadline(time.Now().Add(dialTimeout))
+			conn.SetWriteDeadline(time.Now().Add(c.dialTimeout()))
 			if writeMessage(conn, message{Op: "ping"}) != nil {
 				conn.Close()
 				return
@@ -123,6 +214,7 @@ func (c *Client) session(ctx context.Context) error {
 		case "peers":
 			c.mu.Lock()
 			c.connected = true
+			c.latency = time.Since(started)
 			c.peers = map[string]protocol.Identity{}
 			for _, p := range m.Peers {
 				c.peers[p.DeviceID] = p
@@ -153,9 +245,10 @@ func (c *Client) session(ctx context.Context) error {
 func (c *Client) accept(ctx context.Context, m message) {
 	conn, err := c.dial(ctx, message{Op: "accept", Session: m.Session})
 	if err == nil {
-		err = awaitOK(conn)
+		err = c.awaitOK(conn)
 	}
 	if err != nil {
+		c.noteError(err)
 		c.Log.Debug("relay stream failed", "from", m.From, "err", err)
 		return
 	}
@@ -170,8 +263,8 @@ func (c *Client) accept(ctx context.Context, m message) {
 	c.OnIncoming(m.From, m.Label, conn)
 }
 
-func awaitOK(conn net.Conn) error {
-	conn.SetDeadline(time.Now().Add(sessionTimeout + dialTimeout))
+func (c *Client) awaitOK(conn net.Conn) error {
+	conn.SetDeadline(time.Now().Add(c.awaitTimeout()))
 	reply, err := readMessage(conn)
 	conn.SetDeadline(time.Time{})
 	if err == nil && reply.Op != "ok" {
@@ -191,16 +284,28 @@ func (c *Client) Probe(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close()
-	return awaitOK(conn)
+	started := time.Now()
+	err = c.awaitOK(conn)
+	c.mu.Lock()
+	if err == nil {
+		c.latency = time.Since(started)
+	}
+	if err != nil {
+		c.lastErr, c.lastErrAt = err, time.Now()
+	}
+	c.mu.Unlock()
+	return err
 }
 
 // Open asks the server for a stream to another device.
 func (c *Client) Open(ctx context.Context, to, label string) (net.Conn, error) {
 	conn, err := c.dial(ctx, message{Op: "connect", From: c.Self.DeviceID, To: to, Label: label})
 	if err != nil {
+		c.noteError(err)
 		return nil, err
 	}
-	if err := awaitOK(conn); err != nil {
+	if err := c.awaitOK(conn); err != nil {
+		c.noteError(err)
 		return nil, fmt.Errorf("relay: %w", err)
 	}
 	return conn, nil
@@ -230,7 +335,7 @@ func (c *Client) expect(from, label string) (wait func() (net.Conn, error), canc
 		select {
 		case conn := <-arrived:
 			return conn, nil
-		case <-time.After(30 * time.Second):
+		case <-time.After(c.openWait()):
 			return nil, errors.New("timed out")
 		}
 	}

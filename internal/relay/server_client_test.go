@@ -342,3 +342,41 @@ func TestClientAcceptUnknownSession(t *testing.T) {
 		t.Fatal("OnIncoming was called for a refused stream")
 	}
 }
+
+func TestClientStatus(t *testing.T) {
+	cert := testCert(t)
+	addr := startTestServer(t, "secret", cert)
+	cfg := configFor(t, addr, "secret", cert)
+	a := runClient(t, cfg, testIdentity(deviceA), nil, nil)
+	waitFor(t, "client to connect", a.Connected)
+
+	st := a.Status()
+	if !st.Connected {
+		t.Fatal("status should report a live connection")
+	}
+	if st.Latency <= 0 {
+		t.Errorf("latency = %v, want the measured connect time", st.Latency)
+	}
+
+	probe := &Client{Config: cfg, Log: discardLog()}
+	if err := probe.Probe(testContext(t)); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if got := probe.Status().Latency; got <= 0 {
+		t.Errorf("probe latency = %v, want a measurement", got)
+	}
+}
+
+func TestClientStatusRecordsFailure(t *testing.T) {
+	cert := testCert(t)
+	addr := startTestServer(t, "secret", cert)
+	bad := configFor(t, addr, "wrong", cert)
+	c := runClient(t, bad, testIdentity(deviceA), nil, nil)
+	waitFor(t, "the failure to be recorded", func() bool { return c.Status().LastError != "" })
+	if c.Connected() {
+		t.Fatal("a client that was refused must not report a connection")
+	}
+	if c.Status().LastErrorAt.IsZero() {
+		t.Error("the time of the last error should be kept")
+	}
+}

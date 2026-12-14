@@ -356,7 +356,14 @@ func relayCommand(args []string) error {
 			if !st.Connected {
 				state = "NOT connected"
 			}
-			fmt.Printf("relay server: %s (%s)\n\nTo add another device, run on it:\n  perekat relay join '%s'\n", st.Host, state, st.Code)
+			fmt.Printf("relay server: %s (%s)\n", st.Host, state)
+			if st.Peers > 0 || st.LatencyMS > 0 {
+				fmt.Printf("devices online: %d, round trip: %d ms\n", st.Peers, st.LatencyMS)
+			}
+			if st.LastError != "" {
+				fmt.Printf("last error: %s\n", st.LastError)
+			}
+			fmt.Printf("\nTo add another device, run on it:\n  perekat relay join '%s'\n", st.Code)
 			return nil
 		case args[0] == "setup" && len(args) == 2:
 			target, err := deploy.ParseTarget(args[1])

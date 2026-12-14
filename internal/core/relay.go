@@ -34,6 +34,15 @@ type RelayStatus struct {
 	Connected  bool   `json:"connected"`
 	// Code lets another device join the same server.
 	Code string `json:"code,omitempty"`
+	// Peers is how many devices the server reports online.
+	Peers int `json:"peers,omitempty"`
+	// LatencyMS is the last measured round trip to the server.
+	LatencyMS int64 `json:"latencyMs,omitempty"`
+	// Reconnects counts how often the connection to the server was re-established.
+	Reconnects int `json:"reconnects,omitempty"`
+	// LastError and LastErrorAt describe the most recent failure.
+	LastError   string    `json:"lastError,omitempty"`
+	LastErrorAt time.Time `json:"lastErrorAt,omitempty"`
 }
 
 type relaySession struct {
@@ -168,7 +177,18 @@ func (c *Core) RelayStatus() RelayStatus {
 	if s == nil {
 		return RelayStatus{}
 	}
-	return RelayStatus{Configured: true, Host: s.cfg.Host, Connected: s.client.Connected(), Code: s.cfg.Code()}
+	st := s.client.Status()
+	return RelayStatus{
+		Configured:  true,
+		Host:        s.cfg.Host,
+		Connected:   st.Connected,
+		Code:        s.cfg.Code(),
+		Peers:       st.Peers,
+		LatencyMS:   st.Latency.Milliseconds(),
+		Reconnects:  st.Reconnects,
+		LastError:   st.LastError,
+		LastErrorAt: st.LastErrorAt,
+	}
 }
 
 // RelaySetup installs a relay server on the target machine and joins it.
