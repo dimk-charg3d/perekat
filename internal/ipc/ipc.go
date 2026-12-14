@@ -431,6 +431,36 @@ func (c *Client) CommandsPath() (string, error) {
 	return out, c.call(http.MethodGet, "/commands-path", &out)
 }
 
+// ReadFile reads at most maxBytes of a file on a device and reports whether
+// the file was longer. It is the typed form of GET /fs/raw, for callers that
+// have no http.Request to give to Files.
+func (c *Client) ReadFile(device, path string, maxBytes int64) ([]byte, bool, error) {
+	if maxBytes <= 0 {
+		maxBytes = 512 * 1024
+	}
+	q := url.Values{"device": {device}, "path": {path}}
+	req, err := http.NewRequest(http.MethodGet, "http://perekat/fs/raw?"+q.Encode(), nil)
+	if err != nil {
+		return nil, false, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, false, fmt.Errorf("daemon is not running (start it with `perekat daemon`): %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, false, errorFromResponse(resp)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > maxBytes {
+		return data[:maxBytes], true, nil
+	}
+	return data, false, nil
+}
+
 func (c *Client) call(method, path string, out any) error {
 	return c.callBody(method, path, nil, out)
 }

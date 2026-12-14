@@ -3,6 +3,7 @@ package ipc
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -72,6 +73,35 @@ func TestClientPlainTextErrorFallback(t *testing.T) {
 	}
 	if apiErr.Status != http.StatusBadRequest || apiErr.Message != "old daemon says no" {
 		t.Fatalf("APIError = %+v", apiErr)
+	}
+}
+
+func TestClientReadFile(t *testing.T) {
+	content := strings.Repeat("x", 100)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/fs/raw" || r.URL.Query().Get("device") != "dev" || r.URL.Query().Get("path") != "/a" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, content)
+	}))
+	defer srv.Close()
+	c := testClient(t, srv)
+
+	data, truncated, err := c.ReadFile("dev", "/a", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != content[:10] || !truncated {
+		t.Fatalf("ReadFile(10) = %d bytes, truncated %v", len(data), truncated)
+	}
+
+	data, truncated, err = c.ReadFile("dev", "/a", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != content || truncated {
+		t.Fatalf("ReadFile(1000) = %d bytes, truncated %v", len(data), truncated)
 	}
 }
 
