@@ -203,7 +203,7 @@ func (r *Runner) wrap(job *Job) ([]string, error) {
 			return nil, errors.New("compute: network isolation needs unshare or bwrap")
 		}
 	}
-	if r.Isolation == IsolationAuto && runtime.GOOS == "linux" && exists("systemd-run") {
+	if r.Isolation == IsolationAuto && runtime.GOOS == "linux" && exists("systemd-run") && userSystemd() {
 		prefix := []string{"systemd-run", "--user", "--scope", "--collect", "--quiet"}
 		if job.Limits.Mem > 0 {
 			prefix = append(prefix, "-p", fmt.Sprintf("MemoryMax=%d", job.Limits.Mem))
@@ -219,6 +219,13 @@ func (r *Runner) wrap(job *Job) ([]string, error) {
 
 func exists(name string) bool {
 	_, err := exec.LookPath(name)
+	return err == nil
+}
+
+// userSystemd reports whether this user has a running systemd manager, which
+// systemd-run --user needs.
+func userSystemd() bool {
+	_, err := os.Stat(fmt.Sprintf("/run/user/%d/systemd/private", os.Getuid()))
 	return err == nil
 }
 

@@ -121,7 +121,11 @@ func (m *Manager) run(ctx context.Context, job *Job, mj *managedJob) {
 		Stdout: mj.log,
 		Stderr: mj.log,
 		Artifact: func(name string, r io.Reader) error {
-			path := filepath.Join(m.dir, mj.task.ID+"-"+filepath.Base(name))
+			base := filepath.Base(name)
+			m.mu.Lock()
+			index := len(mj.task.Artifacts)
+			m.mu.Unlock()
+			path := filepath.Join(m.dir, fmt.Sprintf("%s-%d-%s", mj.task.ID, index, base))
 			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 			if err != nil {
 				return err
@@ -134,7 +138,7 @@ func (m *Manager) run(ctx context.Context, job *Job, mj *managedJob) {
 				return err
 			}
 			m.mu.Lock()
-			mj.task.Artifacts = append(mj.task.Artifacts, ArtifactInfo{Name: filepath.Base(name), Size: n, Path: path})
+			mj.task.Artifacts = append(mj.task.Artifacts, ArtifactInfo{Name: base, Size: n, Path: path})
 			m.mu.Unlock()
 			return nil
 		},

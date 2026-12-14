@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
+	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/identity"
@@ -92,6 +93,21 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	}
 	defer broker.Close()
 
+	computeDir := filepath.Join(dir, "compute")
+	workspace := filepath.Join(computeDir, "workspace")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		return fail(err)
+	}
+	catalog, err := compute.LoadCatalog(filepath.Join(dir, "recipes.json"), workspace, false)
+	if err != nil {
+		return fail(err)
+	}
+	manager, err := compute.NewManager(catalog, &compute.Runner{Isolation: compute.IsolationAuto}, filepath.Join(computeDir, "logs"))
+	if err != nil {
+		return fail(err)
+	}
+	defer manager.Close()
+
 	var restarting atomic.Bool
 	c.OnRestart = func() {
 		restarting.Store(true)
@@ -109,7 +125,7 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 
 	services := []func() error{
 		func() error { return c.Serve(ctx, ln) },
-		func() error { return ipc.Serve(ctx, c, ipc.WithAgent(broker)) },
+		func() error { return ipc.Serve(ctx, c, ipc.WithAgent(broker), ipc.WithCompute(manager)) },
 	}
 	// PEREKAT_NO_LAN turns local discovery off, leaving only the relay
 	// server. It exists to exercise the relay on a single network.

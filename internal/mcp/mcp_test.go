@@ -1,40 +1,126 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"strings"
 	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/charg3d/perekat/internal/agentpolicy"
+	"github.com/charg3d/perekat/internal/compute"
 )
 
 type fakeDaemon struct {
-	devices []Device
-	listing Listing
-	chunk   Chunk
-	entries []Entry
-	clips   []Clip
-	err     error
+	devices  []Device
+	listing  Listing
+	chunk    Chunk
+	entries  []Entry
+	clips    []Clip
+	commands []Command
+	recipes  []compute.Info
+	task     compute.Task
+	logs     []byte
+	more     bool
+	png      []byte
+	err      error
+	decision agentpolicy.Decision
 
-	gotMaxBytes int64
-	gotLimit    int
+	gotMaxBytes   int64
+	gotOffset     int64
+	gotLimit      int
+	gotListOffset int
+	lastRequest   agentpolicy.Request
+	wrote         []byte
+	wroteAppend   bool
+	transfers     int
+	ran           string
+}
+
+func (f *fakeDaemon) Authorize(_ context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
+	f.lastRequest = req
+	d := f.decision
+	if d == "" {
+		d = agentpolicy.Allow
+	}
+	return agentpolicy.Result{Decision: d}, f.err
 }
 
 func (f *fakeDaemon) Devices(context.Context) ([]Device, error) { return f.devices, f.err }
-func (f *fakeDaemon) List(context.Context, string, string) (Listing, error) {
+
+func (f *fakeDaemon) List(_ context.Context, _, _ string, offset, limit int) (Listing, error) {
+	f.gotListOffset, f.gotLimit = offset, limit
 	return f.listing, f.err
 }
-func (f *fakeDaemon) Read(_ context.Context, _, _ string, maxBytes int64) (Chunk, error) {
-	f.gotMaxBytes = maxBytes
+
+func (f *fakeDaemon) Read(_ context.Context, _, _ string, offset, maxBytes int64) (Chunk, error) {
+	f.gotOffset, f.gotMaxBytes = offset, maxBytes
 	return f.chunk, f.err
 }
+
+func (f *fakeDaemon) Write(_ context.Context, _, _ string, data []byte, appendTo bool) error {
+	f.wrote, f.wroteAppend = data, appendTo
+	return f.err
+}
+
+func (f *fakeDaemon) Mkdir(context.Context, string, string) error { return f.err }
+
+func (f *fakeDaemon) Move(context.Context, string, string, string) error { return f.err }
+
 func (f *fakeDaemon) Search(_ context.Context, _, _, _ string, limit int) ([]Entry, error) {
 	f.gotLimit = limit
 	return f.entries, f.err
 }
+
+func (f *fakeDaemon) Transfer(context.Context, string, []string, string, string, bool) error {
+	f.transfers++
+	return f.err
+}
+
 func (f *fakeDaemon) Clips(_ context.Context, limit int) ([]Clip, error) {
 	f.gotLimit = limit
 	return f.clips, f.err
 }
+
+func (f *fakeDaemon) SetClip(context.Context, string) error { return f.err }
+
+func (f *fakeDaemon) Notify(context.Context, string, string, string) error { return f.err }
+
+func (f *fakeDaemon) Open(context.Context, string, string) error { return f.err }
+
+func (f *fakeDaemon) Screen(context.Context, string, int64) ([]byte, error) { return f.png, f.err }
+
+func (f *fakeDaemon) Commands(context.Context, string) ([]Command, error) {
+	return f.commands, f.err
+}
+
+func (f *fakeDaemon) Run(_ context.Context, _, command string) error {
+	f.ran = command
+	return f.err
+}
+
+func (f *fakeDaemon) ComputeRecipes(context.Context) ([]compute.Info, error) {
+	return f.recipes, f.err
+}
+
+func (f *fakeDaemon) ComputeSubmit(context.Context, compute.SubmitRequest) (compute.Task, error) {
+	return f.task, f.err
+}
+
+func (f *fakeDaemon) ComputeStatus(context.Context, string) (compute.Task, error) {
+	return f.task, f.err
+}
+
+func (f *fakeDaemon) ComputeLogs(context.Context, string, int64, int) ([]byte, bool, error) {
+	return f.logs, f.more, f.err
+}
+
+func (f *fakeDaemon) ComputeCancel(context.Context, string) error { return f.err }
 
 func TestDevicesList(t *testing.T) {
 	f := &fakeDaemon{devices: []Device{{ID: "a", Name: "laptop"}, {ID: "b", Name: "phone"}}}
@@ -45,16 +131,36 @@ func TestDevicesList(t *testing.T) {
 	if len(out.Devices) != 2 || out.Devices[1].Name != "phone" {
 		t.Fatalf("devices = %+v", out.Devices)
 	}
+	if f.lastRequest.Tool != "devices_list" || f.lastRequest.Action != agentpolicy.ActionRead {
+		t.Fatalf("request = %+v", f.lastRequest)
+	}
+}
+
+func TestDeviceInfo(t *testing.T) {
+	f := &fakeDaemon{devices: []Device{{ID: "a", Name: "Laptop"}}}
+	_, d, err := New(f).deviceInfo(context.Background(), nil, deviceIn{Device: "laptop"})
+	if err != nil || d.ID != "a" {
+		t.Fatalf("d = %+v, err = %v", d, err)
+	}
+	if _, _, err := New(f).deviceInfo(context.Background(), nil, deviceIn{Device: "nope"}); err == nil {
+		t.Fatal("an unknown device was accepted")
+	}
 }
 
 func TestReadText(t *testing.T) {
 	f := &fakeDaemon{chunk: Chunk{Data: []byte("hello"), Truncated: true}}
-	_, out, err := New(f).fsRead(context.Background(), nil, readIn{Device: "d", Path: "/a.txt"})
+	_, out, err := New(f).fsRead(context.Background(), nil, readIn{Device: "d", Path: "/a.txt", Offset: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out.Text != "hello" || out.Bytes != 5 || !out.Truncated || out.Note != "" {
 		t.Fatalf("out = %+v", out)
+	}
+	if f.gotOffset != 10 {
+		t.Fatalf("offset = %d, want 10", f.gotOffset)
+	}
+	if out.NextOffset != 15 {
+		t.Fatalf("nextOffset = %d, want 15", out.NextOffset)
 	}
 }
 
@@ -83,6 +189,17 @@ func TestReadClampsMaxBytes(t *testing.T) {
 	}
 	if f.gotMaxBytes != defaultReadBytes {
 		t.Fatalf("default maxBytes = %d, want %d", f.gotMaxBytes, defaultReadBytes)
+	}
+}
+
+func TestListPassesPagination(t *testing.T) {
+	f := &fakeDaemon{listing: Listing{Entries: []Entry{{Name: "a"}}}}
+	s := New(f)
+	if _, _, err := s.fsList(context.Background(), nil, listIn{Device: "d", Path: "/", Offset: 5, Limit: 10000}); err != nil {
+		t.Fatal(err)
+	}
+	if f.gotListOffset != 5 || f.gotLimit != maxListLimit {
+		t.Fatalf("offset = %d, limit = %d", f.gotListOffset, f.gotLimit)
 	}
 }
 
@@ -126,4 +243,143 @@ func TestDaemonErrorIsToolError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "daemon is not running") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+func TestDeniedToolDoesNotAct(t *testing.T) {
+	f := &fakeDaemon{decision: agentpolicy.Deny}
+	_, _, err := New(f).fsWrite(context.Background(), nil, writeIn{Device: "d", Path: "/a", Text: "x"})
+	if err == nil {
+		t.Fatal("a denied write succeeded")
+	}
+	if f.wrote != nil {
+		t.Fatalf("wrote %q despite the denial", f.wrote)
+	}
+	if f.lastRequest.Tool != "fs_write" || f.lastRequest.Action != agentpolicy.ActionWrite {
+		t.Fatalf("request = %+v", f.lastRequest)
+	}
+}
+
+func TestWritePassesDataAndAppend(t *testing.T) {
+	f := &fakeDaemon{}
+	_, out, err := New(f).fsWrite(context.Background(), nil, writeIn{Device: "d", Path: "/a", Text: "hello", Append: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(f.wrote) != "hello" || !f.wroteAppend || out.Bytes != 5 {
+		t.Fatalf("wrote %q append %v out %+v", f.wrote, f.wroteAppend, out)
+	}
+}
+
+func TestWriteBase64AndLimits(t *testing.T) {
+	f := &fakeDaemon{}
+	if _, _, err := New(f).fsWrite(context.Background(), nil, writeIn{Device: "d", Path: "/a", Text: "aGVsbG8=", Encoding: "base64"}); err != nil {
+		t.Fatal(err)
+	}
+	if string(f.wrote) != "hello" {
+		t.Fatalf("wrote %q", f.wrote)
+	}
+	if _, _, err := New(f).fsWrite(context.Background(), nil, writeIn{Device: "d", Path: "/a", Text: "x", Encoding: "rot13"}); err == nil {
+		t.Fatal("an unknown encoding was accepted")
+	}
+	if _, _, err := New(f).fsWrite(context.Background(), nil, writeIn{Device: "d", Path: "/a", Text: strings.Repeat("x", maxReadBytes+1)}); err == nil {
+		t.Fatal("an oversized write was accepted")
+	}
+}
+
+func TestTransferAuthorizesEveryPath(t *testing.T) {
+	f := &fakeDaemon{}
+	_, _, err := New(f).fsTransfer(context.Background(), nil, transferIn{
+		From: "a", To: "b", Paths: []string{"/one", "/two"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.transfers != 1 {
+		t.Fatalf("transfers = %d", f.transfers)
+	}
+}
+
+func TestClipboardGetSkipsSensitive(t *testing.T) {
+	f := &fakeDaemon{clips: []Clip{
+		{Text: "password=hunter2"},
+		{Text: "-----BEGIN RSA PRIVATE KEY-----"},
+		{Text: "hello world"},
+	}}
+	_, out, err := New(f).clipboardGet(context.Background(), nil, noInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Found || out.Text != "hello world" {
+		t.Fatalf("out = %+v", out)
+	}
+	f.clips = []Clip{{Text: "token: abc"}}
+	_, out, _ = New(f).clipboardGet(context.Background(), nil, noInput{})
+	if out.Found {
+		t.Fatalf("a sensitive clip was returned: %+v", out)
+	}
+}
+
+func TestCommandRun(t *testing.T) {
+	f := &fakeDaemon{}
+	if _, _, err := New(f).commandRun(context.Background(), nil, runIn{Device: "d", Command: "lock"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.ran != "lock" {
+		t.Fatalf("ran = %q", f.ran)
+	}
+}
+
+func TestComputeTools(t *testing.T) {
+	f := &fakeDaemon{
+		recipes: []compute.Info{{Name: "go-test"}},
+		task:    compute.Task{ID: "t_1", State: compute.StateRunning},
+		logs:    []byte("out"),
+		more:    true,
+	}
+	s := New(f)
+	if _, list, err := s.computeRecipes(context.Background(), nil, noInput{}); err != nil || len(list) != 1 {
+		t.Fatalf("recipes = %+v, err %v", list, err)
+	}
+	if _, task, err := s.computeSubmit(context.Background(), nil, submitIn{Recipe: "go-test"}); err != nil || task.ID != "t_1" {
+		t.Fatalf("task = %+v, err %v", task, err)
+	}
+	if _, out, err := s.computeLogs(context.Background(), nil, logsIn{ID: "t_1", Offset: 4}); err != nil || out.NextOffset != 7 || !out.More {
+		t.Fatalf("logs = %+v, err %v", out, err)
+	}
+	if _, _, err := s.computeCancel(context.Background(), nil, taskIn{ID: "t_1"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScreenCaptureIsBounded(t *testing.T) {
+	f := &fakeDaemon{png: testPNG(t, 200, 100)}
+	res, out, err := New(f).screenCapture(context.Background(), nil, captureIn{MaxWidth: 50, MaxHeight: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Width > 50 || out.Height > 50 {
+		t.Fatalf("out = %+v", out)
+	}
+	if res == nil || len(res.Content) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	img, ok := res.Content[0].(*sdk.ImageContent)
+	if !ok || img.MIMEType != "image/png" || len(img.Data) == 0 {
+		t.Fatalf("content = %#v", res.Content[0])
+	}
+}
+
+func testPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 100, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

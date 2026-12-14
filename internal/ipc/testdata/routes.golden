@@ -6,12 +6,17 @@ GET /agent/policy
 GET /clipboard
 GET /commands
 GET /commands-path
+GET /compute/recipes
+GET /compute/tasks
+GET /compute/tasks/{id}
+GET /compute/tasks/{id}/logs
 GET /devices
 GET /fs/raw
 GET /fs/thumb
 GET /notifications
 GET /qr
 GET /relay
+GET /screen
 GET /self
 GET /settings
 GET /sync
@@ -23,6 +28,8 @@ POST /agent/approvals/{id}/decide
 POST /clipboard
 POST /clipboard/pin
 POST /clipboard/use
+POST /compute/submit
+POST /compute/tasks/{id}/cancel
 POST /fs
 POST /fs/open
 POST /fs/paste

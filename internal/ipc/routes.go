@@ -133,6 +133,21 @@ func registerDeviceRoutes(c *core.Core) []route {
 			desktop.Notify(body.Title, body.Body)
 			w.WriteHeader(http.StatusNoContent)
 		}},
+		// screen captures this device's display as PNG. Capturing another
+		// device is not supported.
+		{http.MethodGet, "/screen", func(w http.ResponseWriter, r *http.Request) {
+			if d := r.URL.Query().Get("device"); d != "" && d != core.SelfDevice {
+				WriteError(w, http.StatusBadRequest, "bad_request", "screen capture is only available on this device")
+				return
+			}
+			png, err := desktop.Capture()
+			if err != nil {
+				WriteError(w, http.StatusInternalServerError, "capture_failed", err.Error())
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(png)
+		}},
 	}
 }
 

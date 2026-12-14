@@ -21,6 +21,7 @@ import (
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/deploy"
 	"github.com/charg3d/perekat/internal/desktop"
+	"github.com/charg3d/perekat/internal/identity"
 	"github.com/charg3d/perekat/internal/ipc"
 	"github.com/charg3d/perekat/internal/mcp"
 	"github.com/charg3d/perekat/internal/phone"
@@ -48,10 +49,12 @@ Usage:
 
 For AI agents:
   perekat mcp               serve this device's network as MCP tools over stdio
+  perekat mcp --http 127.0.0.1:8717   serve MCP over Streamable HTTP with a bearer token
   perekat mcp doctor        check that the daemon is reachable for MCP
   perekat mcp config <client>   print the MCP client configuration (claude-desktop,
                             claude-code, opencode, cursor, zed, vscode, windsurf,
                             jetbrains, codex)
+  perekat mcp install --client <client> [--dry-run]   write it to the client's config
 
 Remote access, for devices that are not on the same network:
   perekat relay                         show the status and the code other devices join with
@@ -98,7 +101,7 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return c.Ping(args[0]) })
 	case cmd == "ring" && len(args) == 1:
 		err = withClient(func(c *ipc.Client) error { return c.Ring(args[0]) })
-	case cmd == "mcp" && (len(args) == 0 || (len(args) == 1 && args[0] == "doctor") || (len(args) == 2 && args[0] == "config")):
+	case cmd == "mcp":
 		err = mcpCommand(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
@@ -162,28 +165,44 @@ func devices() error {
 	return w.Flush()
 }
 
-// mcpCommand serves the device network as MCP tools over stdio, or checks
-// the daemon connection with "doctor". During an MCP session standard output
-// carries only JSON-RPC messages.
+// mcpCommand serves the device network as MCP tools over stdio or HTTP,
+// installs client configurations, or checks the daemon connection with
+// "doctor". During an MCP session standard output carries only JSON-RPC
+// messages.
 func mcpCommand(args []string) error {
-	// Printing a client configuration needs no daemon.
-	if len(args) == 2 {
-		exe, err := os.Executable()
-		if err != nil {
-			return err
+	// Subcommands that need no daemon.
+	if len(args) > 0 {
+		switch args[0] {
+		case "config":
+			if len(args) != 2 {
+				return fmt.Errorf("usage: perekat mcp config <client>")
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			snippet, err := mcp.SnippetFor(args[1], exe)
+			if err != nil {
+				return err
+			}
+			fmt.Print(snippet)
+			return nil
+		case "install":
+			return mcpInstall(args[1:])
 		}
-		snippet, err := mcp.SnippetFor(args[1], exe)
-		if err != nil {
-			return err
-		}
-		fmt.Print(snippet)
-		return nil
+	}
+
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	httpAddr := fs.String("http", "", "serve MCP over Streamable HTTP on this localhost address, e.g. 127.0.0.1:8717")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
 	client, err := ipc.NewClient()
 	if err != nil {
 		return err
 	}
-	if len(args) == 1 {
+	if fs.NArg() == 1 && fs.Arg(0) == "doctor" {
 		path, _ := ipc.SocketPath()
 		fmt.Println("socket:", path)
 		list, err := client.Devices()
@@ -193,7 +212,64 @@ func mcpCommand(args []string) error {
 		fmt.Printf("daemon: reachable, %d device(s)\n", len(list))
 		return nil
 	}
-	return mcp.New(mcp.NewClient(client)).Run(context.Background())
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: perekat mcp [--http ADDR] | doctor | config <client> | install --client <name> [--dry-run]")
+	}
+
+	server := mcp.New(mcp.NewClient(client))
+	if *httpAddr == "" {
+		return server.Run(context.Background())
+	}
+	if !strings.Contains(*httpAddr, ":") {
+		return fmt.Errorf("--http needs host:port, e.g. 127.0.0.1:8717")
+	}
+	dir, err := identity.Dir()
+	if err != nil {
+		return err
+	}
+	token, err := mcp.LoadToken(dir)
+	if err != nil {
+		return err
+	}
+	// A hint for the person starting it; stdout stays free of MCP traffic.
+	fmt.Fprintf(os.Stderr, "MCP over HTTP on http://%s/mcp\nAuthorization: Bearer %s\n", *httpAddr, token)
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	return server.RunHTTP(context.Background(), *httpAddr, token, log)
+}
+
+// mcpInstall writes or prints a client configuration.
+func mcpInstall(args []string) error {
+	fs := flag.NewFlagSet("mcp install", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	client := fs.String("client", "", "the MCP client to configure")
+	dryRun := fs.Bool("dry-run", false, "print the configuration instead of writing it")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *client == "" {
+		return fmt.Errorf("usage: perekat mcp install --client <name> [--dry-run]")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	res, err := mcp.Install(*client, exe, *dryRun)
+	if err != nil {
+		return err
+	}
+	if *dryRun {
+		fmt.Printf("# %s\n%s", res.Path, res.Content)
+		return nil
+	}
+	if !res.Written {
+		fmt.Printf("%s is already configured: %s\n", res.Client, res.Path)
+		return nil
+	}
+	fmt.Printf("configured %s in %s\n", res.Client, res.Path)
+	if res.Backup != "" {
+		fmt.Printf("backup: %s\n", res.Backup)
+	}
+	return nil
 }
 
 func status(d core.DeviceInfo) string {

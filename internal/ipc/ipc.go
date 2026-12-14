@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
+	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/deploy"
 	"github.com/charg3d/perekat/internal/identity"
@@ -111,7 +112,8 @@ func Handler(c *core.Core, opts ...Option) http.Handler {
 type Option func(*options)
 
 type options struct {
-	agent *agentpolicy.Broker
+	agent   *agentpolicy.Broker
+	compute *compute.Manager
 }
 
 // WithAgent adds the agent approval and audit routes, backed by b. Without it
@@ -119,6 +121,11 @@ type options struct {
 // table does not depend on the caller.
 func WithAgent(b *agentpolicy.Broker) Option {
 	return func(o *options) { o.agent = b }
+}
+
+// WithCompute adds the compute routes, backed by m.
+func WithCompute(m *compute.Manager) Option {
+	return func(o *options) { o.compute = m }
 }
 
 // newServer registers the built-in routes in a Server.
@@ -139,6 +146,7 @@ func newServer(c *core.Core, opts ...Option) *Server {
 		registerRelayRoutes(c),
 		registerTransferRoutes(c),
 		registerAgentRoutes(o.agent),
+		registerComputeRoutes(o.compute),
 	} {
 		for _, r := range group {
 			s.Handle(r.Method, r.Pattern, r.Handler)
@@ -503,13 +511,26 @@ func (c *Client) CommandsPath() (string, error) {
 // the file was longer. It is the typed form of GET /fs/raw, for callers that
 // have no http.Request to give to Files.
 func (c *Client) ReadFile(device, path string, maxBytes int64) ([]byte, bool, error) {
+	return c.ReadFileAt(context.Background(), device, path, 0, maxBytes)
+}
+
+// ReadFileAt reads at most maxBytes of a file from offset and reports whether
+// more bytes are left. It asks the daemon for a range, so a big file is never
+// read from the start.
+func (c *Client) ReadFileAt(ctx context.Context, device, path string, offset, maxBytes int64) ([]byte, bool, error) {
 	if maxBytes <= 0 {
 		maxBytes = 512 * 1024
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	q := url.Values{"device": {device}, "path": {path}}
-	req, err := http.NewRequest(http.MethodGet, "http://perekat/fs/raw?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://perekat/fs/raw?"+q.Encode(), nil)
 	if err != nil {
 		return nil, false, err
+	}
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

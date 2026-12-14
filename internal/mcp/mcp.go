@@ -1,4 +1,5 @@
-// Package mcp serves Perekat's devices as tools for MCP clients over stdio.
+// Package mcp serves Perekat's devices as tools for MCP clients over stdio or
+// Streamable HTTP.
 //
 // The server does not start a daemon: it talks to the running one through the
 // local API and reports "daemon is not running" as a tool error. Standard
@@ -7,32 +8,49 @@ package mcp
 
 import (
 	"context"
-	"unicode/utf8"
+	"errors"
+	"fmt"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/charg3d/perekat/internal/agentpolicy"
+	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/version"
 )
 
 // Limits on what one tool answer may carry into a model's context.
 const (
-	defaultReadBytes   = 512 << 10
-	maxReadBytes       = 1 << 20
-	defaultSearchLimit = 50
-	maxSearchLimit     = 500
-	defaultClipsLimit  = 20
-	maxClipsLimit      = 100
+	defaultReadBytes     = 512 << 10
+	maxReadBytes         = 1 << 20
+	defaultSearchLimit   = 50
+	maxSearchLimit       = 500
+	defaultListLimit     = 200
+	maxListLimit         = 2000
+	defaultClipsLimit    = 20
+	maxClipsLimit        = 100
+	defaultLogBytes      = 64 << 10
+	maxLogBytes          = 1 << 20
+	defaultCaptureWidth  = 1920
+	defaultCaptureHeight = 1080
+	maxCaptureBytes      = 4 << 20
 )
 
 // Device is one device of the user's Perekat network.
 type Device struct {
-	ID        string `json:"id" jsonschema:"the device id"`
-	Name      string `json:"name" jsonschema:"the device name"`
-	Type      string `json:"type" jsonschema:"desktop, phone, tablet and so on"`
-	Connected bool   `json:"connected" jsonschema:"whether the device is reachable now"`
-	Paired    bool   `json:"paired" jsonschema:"whether it is paired with this one"`
-	Relayed   bool   `json:"relayed,omitempty" jsonschema:"reached through the relay server"`
-	Battery   int    `json:"battery,omitempty" jsonschema:"battery percentage, 0 when unknown"`
+	ID        string    `json:"id" jsonschema:"the device id"`
+	Name      string    `json:"name" jsonschema:"the device name"`
+	Type      string    `json:"type" jsonschema:"desktop, phone, tablet and so on"`
+	Connected bool      `json:"connected" jsonschema:"whether the device is reachable now"`
+	Paired    bool      `json:"paired" jsonschema:"whether it is paired with this one"`
+	Relayed   bool      `json:"relayed,omitempty" jsonschema:"reached through the relay server"`
+	Battery   int       `json:"battery,omitempty" jsonschema:"battery percentage, 0 when unknown"`
+	Commands  []Command `json:"commands,omitempty" jsonschema:"commands the device offers"`
+}
+
+// Command is one named command a device offers.
+type Command struct {
+	Name    string `json:"name" jsonschema:"the command name"`
+	Command string `json:"command" jsonschema:"the command line"`
 }
 
 // Entry is one file or folder.
@@ -53,8 +71,8 @@ type Listing struct {
 
 // Chunk is a bounded read of a file.
 type Chunk struct {
-	Data      []byte `json:"data" jsonschema:"the first bytes of the file"`
-	Truncated bool   `json:"truncated" jsonschema:"whether the file is longer than data"`
+	Data      []byte `json:"data" jsonschema:"the requested bytes"`
+	Truncated bool   `json:"truncated" jsonschema:"whether more bytes are left"`
 }
 
 // Clip is one clipboard history entry.
@@ -64,16 +82,33 @@ type Clip struct {
 	Time int64  `json:"time,omitempty" jsonschema:"when it was copied, unix milliseconds"`
 }
 
-// Daemon is the part of the local Perekat API the tools use.
+// Daemon is the part of the local Perekat API the tools use. *Client
+// implements it.
 type Daemon interface {
 	Devices(ctx context.Context) ([]Device, error)
-	List(ctx context.Context, device, path string) (Listing, error)
-	Read(ctx context.Context, device, path string, maxBytes int64) (Chunk, error)
+	List(ctx context.Context, device, path string, offset, limit int) (Listing, error)
+	Read(ctx context.Context, device, path string, offset, maxBytes int64) (Chunk, error)
+	Write(ctx context.Context, device, path string, data []byte, appendTo bool) error
+	Mkdir(ctx context.Context, device, path string) error
+	Move(ctx context.Context, device, from, to string) error
 	Search(ctx context.Context, device, path, query string, limit int) ([]Entry, error)
+	Transfer(ctx context.Context, src string, paths []string, dst, dir string, move bool) error
 	Clips(ctx context.Context, limit int) ([]Clip, error)
+	SetClip(ctx context.Context, text string) error
+	Notify(ctx context.Context, device, title, body string) error
+	Open(ctx context.Context, device, path string) error
+	Screen(ctx context.Context, device string, maxBytes int64) ([]byte, error)
+	Commands(ctx context.Context, device string) ([]Command, error)
+	Run(ctx context.Context, device, command string) error
+	ComputeRecipes(ctx context.Context) ([]compute.Info, error)
+	ComputeSubmit(ctx context.Context, req compute.SubmitRequest) (compute.Task, error)
+	ComputeStatus(ctx context.Context, id string) (compute.Task, error)
+	ComputeLogs(ctx context.Context, id string, offset int64, limit int) ([]byte, bool, error)
+	ComputeCancel(ctx context.Context, id string) error
+	Authorize(ctx context.Context, req agentpolicy.Request) (agentpolicy.Result, error)
 }
 
-// Server is the MCP server that exposes the tools.
+// Server is the MCP server that exposes the tools, resources and prompts.
 type Server struct {
 	daemon Daemon
 	sdk    *sdk.Server
@@ -85,12 +120,9 @@ func New(daemon Daemon) *Server {
 		daemon: daemon,
 		sdk:    sdk.NewServer(&sdk.Implementation{Name: "perekat", Version: version.Version}, nil),
 	}
-	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true}
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_devices_list", Description: "List the devices of this Perekat network.", Annotations: readOnly}, s.devicesList)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_fs_list", Description: "List a folder on a device.", Annotations: readOnly}, s.fsList)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_fs_read", Description: "Read a bounded part of a file on a device.", Annotations: readOnly}, s.fsRead)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_fs_search", Description: "Search for file names in a folder on a device.", Annotations: readOnly}, s.fsSearch)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_clipboard_history", Description: "Show the recent clipboard history of this device.", Annotations: readOnly}, s.clipboardHistory)
+	s.addTools()
+	s.addResources()
+	s.addPrompts()
 	return s
 }
 
@@ -99,136 +131,51 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.sdk.Run(ctx, &sdk.StdioTransport{})
 }
 
-type noInput struct{}
-
-type devicesOut struct {
-	Devices []Device `json:"devices" jsonschema:"the devices of the network"`
-}
-
-func (s *Server) devicesList(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, devicesOut, error) {
-	devices, err := s.daemon.Devices(ctx)
+// authorize asks the permission broker. It is the only gate: tool annotations
+// are hints a client may ignore.
+func (s *Server) authorize(ctx context.Context, tool string, action agentpolicy.Action, device, path string) error {
+	res, err := s.daemon.Authorize(ctx, agentpolicy.Request{
+		Tool: tool, Action: action, DeviceID: device, Path: path,
+	})
 	if err != nil {
-		return nil, devicesOut{}, err
+		return fmt.Errorf("not authorized: %w", err)
 	}
-	if devices == nil {
-		devices = []Device{}
-	}
-	return nil, devicesOut{Devices: devices}, nil
-}
-
-type listIn struct {
-	Device string `json:"device" jsonschema:"the device id or name"`
-	Path   string `json:"path" jsonschema:"the absolute path of the folder"`
-}
-
-func (s *Server) fsList(ctx context.Context, _ *sdk.CallToolRequest, in listIn) (*sdk.CallToolResult, Listing, error) {
-	listing, err := s.daemon.List(ctx, in.Device, in.Path)
-	if err != nil {
-		return nil, Listing{}, err
-	}
-	if listing.Entries == nil {
-		listing.Entries = []Entry{}
-	}
-	return nil, listing, nil
-}
-
-type readIn struct {
-	Device   string `json:"device" jsonschema:"the device id or name"`
-	Path     string `json:"path" jsonschema:"the absolute path of the file"`
-	MaxBytes int64  `json:"maxBytes,omitempty" jsonschema:"how many bytes to return; default 512 KiB, at most 1 MiB"`
-}
-
-type readOut struct {
-	Device    string `json:"device"`
-	Path      string `json:"path"`
-	Bytes     int    `json:"bytes" jsonschema:"how many bytes were returned"`
-	Truncated bool   `json:"truncated" jsonschema:"whether the file is longer than returned"`
-	Text      string `json:"text,omitempty" jsonschema:"the file content when it is text"`
-	Note      string `json:"note,omitempty" jsonschema:"why the content is not shown"`
-}
-
-func (s *Server) fsRead(ctx context.Context, _ *sdk.CallToolRequest, in readIn) (*sdk.CallToolResult, readOut, error) {
-	maxBytes := in.MaxBytes
-	if maxBytes <= 0 {
-		maxBytes = defaultReadBytes
-	}
-	if maxBytes > maxReadBytes {
-		maxBytes = maxReadBytes
-	}
-	chunk, err := s.daemon.Read(ctx, in.Device, in.Path, maxBytes)
-	if err != nil {
-		return nil, readOut{}, err
-	}
-	out := readOut{Device: in.Device, Path: in.Path, Bytes: len(chunk.Data), Truncated: chunk.Truncated}
-	// A binary file is not poured into the model's context.
-	if utf8.Valid(chunk.Data) && !containsNUL(chunk.Data) {
-		out.Text = string(chunk.Data)
-	} else {
-		out.Note = "binary file; the content is not shown"
-	}
-	return nil, out, nil
-}
-
-func containsNUL(data []byte) bool {
-	for _, b := range data {
-		if b == 0 {
-			return true
+	if res.Decision != agentpolicy.Allow {
+		if res.Approval != nil {
+			return fmt.Errorf("not authorized: decision %s for approval %s", res.Approval.Decision, res.Approval.ID)
 		}
+		return errors.New("not authorized")
 	}
-	return false
+	return nil
 }
 
-type searchIn struct {
-	Device string `json:"device" jsonschema:"the device id or name"`
-	Path   string `json:"path" jsonschema:"the absolute path of the folder to search in"`
-	Query  string `json:"query" jsonschema:"part of a file name"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"how many results to return; default 50, at most 500"`
+// readOnly and writeTool are the annotations of the tools.
+func readOnly() *sdk.ToolAnnotations {
+	return &sdk.ToolAnnotations{ReadOnlyHint: true}
 }
 
-type searchOut struct {
-	Entries []Entry `json:"entries" jsonschema:"the files whose name matches"`
+func writeTool(destructive bool) *sdk.ToolAnnotations {
+	return &sdk.ToolAnnotations{DestructiveHint: &destructive}
 }
 
-func (s *Server) fsSearch(ctx context.Context, _ *sdk.CallToolRequest, in searchIn) (*sdk.CallToolResult, searchOut, error) {
-	limit := in.Limit
-	if limit <= 0 {
-		limit = defaultSearchLimit
+// clamp bounds an integer argument.
+func clamp(v, def, max int) int {
+	if v <= 0 {
+		return def
 	}
-	if limit > maxSearchLimit {
-		limit = maxSearchLimit
+	if v > max {
+		return max
 	}
-	entries, err := s.daemon.Search(ctx, in.Device, in.Path, in.Query, limit)
-	if err != nil {
-		return nil, searchOut{}, err
-	}
-	if entries == nil {
-		entries = []Entry{}
-	}
-	return nil, searchOut{Entries: entries}, nil
+	return v
 }
 
-type clipsIn struct {
-	Limit int `json:"limit,omitempty" jsonschema:"how many entries to return; default 20, at most 100"`
-}
-
-type clipsOut struct {
-	Clips []Clip `json:"clips" jsonschema:"the recent clipboard entries, newest first"`
-}
-
-func (s *Server) clipboardHistory(ctx context.Context, _ *sdk.CallToolRequest, in clipsIn) (*sdk.CallToolResult, clipsOut, error) {
-	limit := in.Limit
-	if limit <= 0 {
-		limit = defaultClipsLimit
+// clamp64 bounds a byte-count argument.
+func clamp64(v, def, max int64) int64 {
+	if v <= 0 {
+		return def
 	}
-	if limit > maxClipsLimit {
-		limit = maxClipsLimit
+	if v > max {
+		return max
 	}
-	clips, err := s.daemon.Clips(ctx, limit)
-	if err != nil {
-		return nil, clipsOut{}, err
-	}
-	if clips == nil {
-		clips = []Clip{}
-	}
-	return nil, clipsOut{Clips: clips}, nil
+	return v
 }
