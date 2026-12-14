@@ -13,6 +13,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/deploy"
+	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/version"
 )
@@ -106,6 +107,46 @@ func registerDeviceRoutes(c *core.Core) []route {
 		})},
 		{http.MethodPost, "/refresh", func(w http.ResponseWriter, r *http.Request) {
 			c.Refresh()
+		}},
+		// notify shows a notification here, or pings a device when one is
+		// named.
+		{http.MethodPost, "/notify", func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Title  string `json:"title"`
+				Body   string `json:"body"`
+				Device string `json:"device"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+				return
+			}
+			if body.Device != "" {
+				if err := c.Ping(body.Device); err != nil {
+					WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+				}
+				return
+			}
+			if body.Title == "" && body.Body == "" {
+				WriteError(w, http.StatusBadRequest, "bad_request", "empty notification")
+				return
+			}
+			desktop.Notify(body.Title, body.Body)
+			w.WriteHeader(http.StatusNoContent)
+		}},
+		// screen captures this device's display as PNG. Capturing another
+		// device is not supported.
+		{http.MethodGet, "/screen", func(w http.ResponseWriter, r *http.Request) {
+			if d := r.URL.Query().Get("device"); d != "" && d != core.SelfDevice {
+				WriteError(w, http.StatusBadRequest, "bad_request", "screen capture is only available on this device")
+				return
+			}
+			png, err := desktop.Capture()
+			if err != nil {
+				WriteError(w, http.StatusInternalServerError, "capture_failed", err.Error())
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(png)
 		}},
 	}
 }
@@ -201,6 +242,22 @@ func registerClipboardRoutes(c *core.Core) []route {
 	return []route{
 		{http.MethodGet, "/clipboard", func(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(c.Clips())
+		}},
+		// POST /clipboard leaves text on this device without sending it to
+		// any peer.
+		{http.MethodPost, "/clipboard", func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Text string `json:"text"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+				return
+			}
+			if err := c.SetClip(body.Text); err != nil {
+				WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 		}},
 		{http.MethodPost, "/clipboard/use", func(w http.ResponseWriter, r *http.Request) {
 			if err := c.UseClip(clipID(r)); err != nil {
