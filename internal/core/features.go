@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charg3d/perekat/internal/clipboard"
 	"github.com/charg3d/perekat/internal/desktop"
@@ -244,10 +245,11 @@ func (c *Core) handleCommandList(l *link.Link, p protocol.Packet) {
 	if err := json.Unmarshal(p.Body, &body); err != nil || body.CommandList == "" {
 		return
 	}
-	var list map[string]struct{ Name, Command string }
+	var list map[string]commandEntry
 	if err := json.Unmarshal([]byte(body.CommandList), &list); err != nil {
 		return
 	}
+	list = clipCommands(list)
 	commands := make([]Command, 0, len(list))
 	for key, entry := range list {
 		commands = append(commands, Command{Key: key, Name: entry.Name, Command: entry.Command})
@@ -413,6 +415,61 @@ type Notification struct {
 // notifyKept is how many notifications of the phones are remembered.
 const notifyKept = 60
 
+// A paired device can send up to the packet limit per field and the daemon
+// keeps many of them, so what arrives is clipped before it is stored.
+const (
+	notifyTitleMax = 512
+	notifyTextMax  = 4096
+	notifyAppMax   = 128
+	notifyKeyMax   = 128
+
+	commandListMaxEntries = 256
+	commandKeyMax         = 128
+	commandNameMax        = 256
+	commandLineMax        = 4096
+)
+
+// commandEntry is one command a device offers.
+type commandEntry struct {
+	Name    string
+	Command string
+}
+
+// clipText cuts s to at most max bytes without splitting a character.
+func clipText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
+// clipNotification bounds the fields a phone sent.
+func clipNotification(n Notification) Notification {
+	n.Title = clipText(n.Title, notifyTitleMax)
+	n.Text = clipText(n.Text, notifyTextMax)
+	n.App = clipText(n.App, notifyAppMax)
+	n.Key = clipText(n.Key, notifyKeyMax)
+	return n
+}
+
+// clipCommands bounds a command list a device sent.
+func clipCommands(list map[string]commandEntry) map[string]commandEntry {
+	out := make(map[string]commandEntry, min(len(list), commandListMaxEntries))
+	for key, entry := range list {
+		if len(out) == commandListMaxEntries {
+			break
+		}
+		out[clipText(key, commandKeyMax)] = commandEntry{
+			Name:    clipText(entry.Name, commandNameMax),
+			Command: clipText(entry.Command, commandLineMax),
+		}
+	}
+	return out
+}
+
 type notifications struct {
 	sync.Mutex
 	list []Notification // newest first
@@ -443,6 +500,7 @@ func (c *Core) handleNotification(l *link.Link, p protocol.Packet) {
 	if err := json.Unmarshal(p.Body, &n); err != nil || c.peerSync(l.Peer.DeviceID).NotifyOff {
 		return
 	}
+	n = clipNotification(n)
 	n.DeviceID, n.Device, n.Time = l.Peer.DeviceID, l.Peer.DeviceName, time.Now().UnixMilli()
 	same := func(x Notification) bool { return x.DeviceID == n.DeviceID && x.Key == n.Key && n.Key != "" }
 
