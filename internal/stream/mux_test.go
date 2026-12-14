@@ -343,16 +343,27 @@ func inject(t *testing.T, from *fakeLink, f Frame) {
 
 func readOut(t *testing.T, from *fakeLink) Frame {
 	t.Helper()
+	f, ok := readOutWithin(t, from, 5*time.Second)
+	if !ok {
+		t.Fatal("no outgoing frame")
+	}
+	return f
+}
+
+func readOutWithin(t *testing.T, from *fakeLink, d time.Duration) (Frame, bool) {
+	t.Helper()
+	if d <= 0 {
+		return Frame{}, false
+	}
 	select {
 	case p := <-from.in:
 		f, err := DecodeFrame(p.Body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return f
-	case <-time.After(5 * time.Second):
-		t.Fatal("no outgoing frame")
-		return Frame{}
+		return f, true
+	case <-time.After(d):
+		return Frame{}, false
 	}
 }
 
@@ -691,6 +702,239 @@ func (l *blockingLink) Close() error {
 	return nil
 }
 func (l *blockingLink) unblock() { l.rel.Do(func() { close(l.release) }) }
+
+func TestMuxIdleTimeoutDefaultAndDisable(t *testing.T) {
+	la, _ := newPipePair()
+	m := testMux(t, la, "a", "b", nil)
+	if got, want := m.cfg.IdleTimeout, 5*time.Minute; got != want {
+		t.Fatalf("default IdleTimeout = %v, want %v", got, want)
+	}
+
+	lb, _ := newPipePair()
+	disabled := testMux(t, lb, "a", "b", func(c *Config) { c.IdleTimeout = -1 })
+	if disabled.cfg.IdleTimeout != 0 {
+		t.Fatalf("negative IdleTimeout = %v, want the reaper disabled", disabled.cfg.IdleTimeout)
+	}
+}
+
+func TestMuxSlowAuthorizeDoesNotStallReadLoop(t *testing.T) {
+	la, lb := newPipePair()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	testMux(t, lb, "b", "a", func(c *Config) {
+		c.Authorize = func(_ protocol.Identity, service string) error {
+			if service == "slow.svc" {
+				close(entered)
+				<-release
+			}
+			return nil
+		}
+	})
+
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "slow.svc", Credit: 8})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Authorize was not called")
+	}
+
+	// A second open must be processed while the first Authorize call blocks.
+	inject(t, la, Frame{Stream: 3, Kind: KindOpen, Service: "fast.svc", Credit: 8})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f, ok := readOutWithin(t, la, time.Until(deadline))
+		if !ok {
+			t.Fatal("read loop stalled behind Authorize")
+		}
+		if f.Stream == 3 && f.Kind == KindWindow {
+			return
+		}
+	}
+}
+
+func TestMuxSlowOnOpenDoesNotStallReadLoop(t *testing.T) {
+	la, lb := newPipePair()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	testMux(t, lb, "b", "a", func(c *Config) {
+		c.OnOpen = func(info StreamInfo) {
+			if info.Service == "slow.svc" {
+				close(entered)
+				<-release
+			}
+		}
+	})
+
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "slow.svc", Credit: 8})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnOpen was not called")
+	}
+
+	inject(t, la, Frame{Stream: 3, Kind: KindOpen, Service: "fast.svc", Credit: 8})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f, ok := readOutWithin(t, la, time.Until(deadline))
+		if !ok {
+			t.Fatal("read loop stalled behind OnOpen")
+		}
+		if f.Stream == 3 && f.Kind == KindWindow {
+			return
+		}
+	}
+}
+
+func TestMuxAuthorizeBeforeHandler(t *testing.T) {
+	la, lb := newPipePair()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseFn()
+
+	handlerStarted := make(chan struct{})
+	mb := testMux(t, lb, "b", "a", func(c *Config) {
+		c.Authorize = func(protocol.Identity, string) error {
+			close(entered)
+			<-release
+			return nil
+		}
+	})
+	if err := mb.Handle("compute.exec", func(context.Context, Stream) error {
+		close(handlerStarted)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Authorize was not called")
+	}
+	select {
+	case <-handlerStarted:
+		t.Fatal("handler started before Authorize returned")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	releaseFn()
+	select {
+	case <-handlerStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not start after Authorize allowed it")
+	}
+}
+
+func TestMuxAuthorizeDeniedResets(t *testing.T) {
+	la, lb := newPipePair()
+	handlerCalled := make(chan struct{}, 1)
+	mb := testMux(t, lb, "b", "a", func(c *Config) {
+		c.Authorize = func(protocol.Identity, string) error { return errors.New("denied") }
+	})
+	if err := mb.Handle("compute.exec", func(context.Context, Stream) error {
+		handlerCalled <- struct{}{}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	f := readOut(t, la)
+	if f.Kind != KindReset || f.Error != "unauthorized" {
+		t.Fatalf("got %+v, want reset unauthorized", f)
+	}
+	select {
+	case <-handlerCalled:
+		t.Fatal("handler ran for a denied stream")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if mb.lookup(1) != nil {
+		t.Fatal("denied stream is still registered")
+	}
+}
+
+func TestMuxRateLimitedOpenReset(t *testing.T) {
+	la, lb := newPipePair()
+	testMux(t, lb, "b", "a", nil)
+
+	for i := 0; i < 11; i++ {
+		inject(t, la, Frame{Stream: uint64(2*i + 1), Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	}
+	sawReset := false
+	for i := 0; i < 11; i++ {
+		f := readOut(t, la)
+		if f.Kind == KindReset && f.Error == "rate_limited" {
+			sawReset = true
+		}
+	}
+	if !sawReset {
+		t.Fatal("11 rapid opens produced no rate_limited reset")
+	}
+}
+
+func TestMuxHandlerExitsOnClose(t *testing.T) {
+	la, lb := newPipePair()
+	mb := testMux(t, lb, "b", "a", nil)
+	started := make(chan struct{})
+	exited := make(chan error, 1)
+	if err := mb.Handle("compute.exec", func(_ context.Context, s Stream) error {
+		close(started)
+		_, err := s.Read(make([]byte, 1))
+		exited <- err
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inject(t, la, Frame{Stream: 1, Kind: KindOpen, Service: "compute.exec", Credit: 8})
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not start")
+	}
+	mb.Close()
+	select {
+	case err := <-exited:
+		if err == nil {
+			t.Fatal("handler read succeeded after close")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler goroutine leaked after mux close")
+	}
+}
+
+func TestWriterQueueBounded(t *testing.T) {
+	l := newBlockingLink()
+	m, err := New(Config{
+		Link: l,
+		Self: protocol.Identity{DeviceID: "a"},
+		Peer: protocol.Identity{DeviceID: "b"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.sendFrame(context.Background(), Frame{Stream: 1, Kind: KindWindow, Credit: 0}); err != nil {
+		t.Fatal(err)
+	}
+	<-l.started // the writer holds one frame in Send
+
+	f := Frame{Stream: 1, Kind: KindWindow, Credit: 0}
+	for i := 0; i < cap(m.writer.q); i++ {
+		if !m.writer.tryEnqueue(f) {
+			t.Fatalf("enqueue %d failed before the queue was full", i)
+		}
+	}
+	if m.writer.tryEnqueue(f) {
+		t.Fatal("writer queue accepted a frame beyond its capacity")
+	}
+	l.unblock()
+}
 
 func TestMuxCloseWriteConcurrentPeerCloseNoLeak(t *testing.T) {
 	l := newBlockingLink()

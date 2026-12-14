@@ -18,6 +18,10 @@ import (
 // TypeStream is the packet type that carries a Frame in its body.
 const TypeStream = "perekat.stream"
 
+// DefaultIdleTimeout is how long a stream may go without data or window
+// traffic before it is reset, when Config.IdleTimeout is left zero.
+const DefaultIdleTimeout = 5 * time.Minute
+
 // Stream is one multiplexed byte stream.
 type Stream interface {
 	io.ReadWriteCloser
@@ -69,7 +73,8 @@ type Config struct {
 	// WriteTimeout bounds one link write when the link supports deadlines.
 	WriteTimeout time.Duration
 	// IdleTimeout resets a stream with no data or window traffic for this
-	// long. Zero disables the reaper.
+	// long. Zero uses DefaultIdleTimeout; a negative value disables the
+	// reaper (useful in tests).
 	IdleTimeout time.Duration
 }
 

@@ -12,6 +12,13 @@ import (
 	"github.com/charg3d/perekat/internal/protocol"
 )
 
+const (
+	// openRate is the sustained number of incoming opens per second per peer.
+	openRate = 10.0
+	// openBurst is the number of incoming opens a peer may make back to back.
+	openBurst = 10.0
+)
+
 var (
 	ErrClosed         = errors.New("mux closed")
 	ErrPeerGone       = errors.New("peer disconnected")
@@ -44,6 +51,10 @@ type Mux struct {
 	violations  int
 	violationAt time.Time
 
+	openMu     sync.Mutex
+	openTokens float64
+	openLast   time.Time
+
 	writer *writer
 	wg     sync.WaitGroup
 }
@@ -71,20 +82,25 @@ func New(cfg Config) (*Mux, error) {
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = 10 * time.Second
 	}
-	if cfg.IdleTimeout < 0 {
-		cfg.IdleTimeout = 0
+	switch {
+	case cfg.IdleTimeout < 0:
+		cfg.IdleTimeout = 0 // explicitly disabled
+	case cfg.IdleTimeout == 0:
+		cfg.IdleTimeout = DefaultIdleTimeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Mux{
-		cfg:      cfg,
-		link:     cfg.Link,
-		ctx:      ctx,
-		cancel:   cancel,
-		done:     make(chan struct{}),
-		streams:  make(map[uint64]*streamImpl),
-		handlers: make(map[string]ServiceHandler),
-		accept:   make(chan *streamImpl, cfg.MaxStreams),
-		nextID:   localFirstID(cfg),
+		cfg:        cfg,
+		link:       cfg.Link,
+		ctx:        ctx,
+		cancel:     cancel,
+		done:       make(chan struct{}),
+		streams:    make(map[uint64]*streamImpl),
+		handlers:   make(map[string]ServiceHandler),
+		accept:     make(chan *streamImpl, cfg.MaxStreams),
+		nextID:     localFirstID(cfg),
+		openTokens: openBurst,
+		openLast:   time.Now(),
 	}
 	m.writer = &writer{
 		q:        make(chan Frame, cfg.MaxStreams*2+64),
@@ -370,15 +386,19 @@ func (m *Mux) handleOpen(f Frame) {
 	m.lastPeer = f.Stream
 	m.mu.Unlock()
 
-	if m.cfg.Authorize != nil {
-		// Called without m.mu so the hook may use the mux itself.
-		if err := m.cfg.Authorize(m.cfg.Peer, f.Service); err != nil {
-			m.sendReset(f.Stream, "unauthorized")
-			return
-		}
+	// Bound the open rate before allocating anything or spawning a goroutine.
+	if !m.allowOpen() {
+		m.sendReset(f.Stream, "rate_limited")
+		return
 	}
 
 	m.mu.Lock()
+	select {
+	case <-m.done:
+		m.mu.Unlock()
+		return
+	default:
+	}
 	if len(m.streams) >= m.cfg.MaxStreams {
 		m.mu.Unlock()
 		m.sendReset(f.Stream, "too_many_streams")
@@ -389,19 +409,58 @@ func (m *Mux) handleOpen(f Frame) {
 	h := m.handlers[f.Service]
 	m.mu.Unlock()
 
+	// Authorize, audit and the handler all run off the read loop so a slow
+	// hook or handler cannot stall frames of other streams.
+	go m.serve(s, h)
+}
+
+// allowOpen takes one token from the per-peer open bucket.
+func (m *Mux) allowOpen() bool {
+	m.openMu.Lock()
+	defer m.openMu.Unlock()
+	now := time.Now()
+	m.openTokens += now.Sub(m.openLast).Seconds() * openRate
+	if m.openTokens > openBurst {
+		m.openTokens = openBurst
+	}
+	m.openLast = now
+	if m.openTokens < 1 {
+		return false
+	}
+	m.openTokens--
+	return true
+}
+
+// serve runs the accepted-stream path for one open. Authorize always completes
+// before the handler starts.
+func (m *Mux) serve(s *streamImpl, h ServiceHandler) {
+	if m.cfg.Authorize != nil {
+		// Called without m.mu so the hook may use the mux itself.
+		if err := m.cfg.Authorize(m.cfg.Peer, s.service); err != nil {
+			_ = s.Reset(&StreamError{Stream: s.id, Code: "unauthorized", Err: err})
+			return
+		}
+	}
+	// The stream may have been reset or the mux closed while Authorize ran.
+	select {
+	case <-s.ctx.Done():
+		return
+	default:
+	}
+
 	if m.cfg.OnOpen != nil {
-		m.cfg.OnOpen(StreamInfo{Peer: m.cfg.Peer, Stream: f.Stream, Service: f.Service})
+		m.cfg.OnOpen(StreamInfo{Peer: m.cfg.Peer, Stream: s.id, Service: s.service})
 	}
 	// Grant the opener the window it may use to send to us.
-	_ = s.sendWindow(m.cfg.Window)
+	if err := s.sendWindow(m.cfg.Window); err != nil {
+		return
+	}
 	if h != nil {
-		go func() {
-			if err := h(s.ctx, s); err != nil {
-				_ = s.Reset(err)
-			} else {
-				_ = s.CloseWrite()
-			}
-		}()
+		if err := h(s.ctx, s); err != nil {
+			_ = s.Reset(err)
+		} else {
+			_ = s.CloseWrite()
+		}
 		return
 	}
 	select {
