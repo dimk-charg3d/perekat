@@ -72,11 +72,25 @@ func Serve(ctx context.Context, c *core.Core) error {
 
 // Handler returns the daemon's local API.
 func Handler(c *core.Core) http.Handler {
-	mux := http.NewServeMux()
-	for _, r := range routes(c) {
-		mux.HandleFunc(r.Method+" "+r.Pattern, r.Handler)
+	return newServer(c).Handler()
+}
+
+// newServer registers the built-in routes in a Server.
+func newServer(c *core.Core) *Server {
+	s := New()
+	for _, group := range [][]route{
+		registerDeviceRoutes(c),
+		registerFileRoutes(c),
+		registerClipboardRoutes(c),
+		registerSettingsRoutes(c),
+		registerRelayRoutes(c),
+		registerTransferRoutes(c),
+	} {
+		for _, r := range group {
+			s.Handle(r.Method, r.Pattern, r.Handler)
+		}
 	}
-	return mux
+	return s
 }
 
 // ServeHTTP serves the API under /api/ and the given interface files on a

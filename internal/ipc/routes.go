@@ -26,14 +26,7 @@ type route struct {
 
 // routes returns the local API routes, grouped by domain.
 func routes(c *core.Core) []route {
-	var rs []route
-	rs = append(rs, registerDeviceRoutes(c)...)
-	rs = append(rs, registerFileRoutes(c)...)
-	rs = append(rs, registerClipboardRoutes(c)...)
-	rs = append(rs, registerSettingsRoutes(c)...)
-	rs = append(rs, registerRelayRoutes(c)...)
-	rs = append(rs, registerTransferRoutes(c)...)
-	return rs
+	return newServer(c).Routes()
 }
 
 // act wraps an action on one device that reports only success or failure.
