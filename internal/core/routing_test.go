@@ -125,6 +125,7 @@ const (
 var capabilityRouting = map[string]capabilityRoute{
 	protocol.TypePeer:             deliberatelyIgnored, // marks a perekat device; never sent
 	protocol.TypeScroll:           deliberatelyIgnored, // marks fine wheel support; never sent
+	protocol.TypeHeartbeat:        deliberatelyIgnored, // answered by the link layer, never reaches readLoop
 	protocol.TypeCaps:             routed,
 	protocol.TypeInput:            routed,
 	protocol.TypeFSRequest:        routed,
@@ -158,9 +159,9 @@ func TestCapabilityRoutingTable(t *testing.T) {
 			t.Errorf("routing entry %q is no longer a capability", typ)
 		}
 	}
-	// Only the two marker types are sent by nobody and ignored on receipt.
+	// Marker types and the link-level heartbeat are ignored by readLoop.
 	for typ, route := range capabilityRouting {
-		wantIgnored := typ == protocol.TypePeer || typ == protocol.TypeScroll
+		wantIgnored := typ == protocol.TypePeer || typ == protocol.TypeScroll || typ == protocol.TypeHeartbeat
 		if (route == deliberatelyIgnored) != wantIgnored {
 			t.Errorf("%q routing = %v, want ignored = %v", typ, route, wantIgnored)
 		}
@@ -205,7 +206,8 @@ func TestReadLoopDropsUnpaired(t *testing.T) {
 	var sent []string
 	for _, typ := range protocol.Capabilities {
 		switch typ {
-		case protocol.TypeRing, protocol.TypeLock, protocol.TypePing:
+		case protocol.TypeRing, protocol.TypeLock, protocol.TypePing, protocol.TypeHeartbeat:
+			// Heartbeat is answered by the link layer, not by readLoop.
 			continue
 		}
 		sent = append(sent, typ)

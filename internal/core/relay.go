@@ -111,7 +111,8 @@ func (c *Core) relayDial(s *relaySession, peer protocol.Identity) {
 	}
 	c.mu.Lock()
 	// With the relay preferred, a direct link is no reason not to dial.
-	if d := c.devices[id]; (d != nil && d.link != nil && (d.link.Relayed || !c.preferRelay())) || c.dialing[id] {
+	if d := c.devices[id]; (d != nil && d.link != nil && (d.link.Relayed || !c.preferRelay())) || c.dialing[id] ||
+		!c.backoffFor(c.relayBackoff, id).ready(time.Now()) {
 		c.mu.Unlock()
 		return
 	}
@@ -125,16 +126,26 @@ func (c *Core) relayDial(s *relaySession, peer protocol.Identity) {
 
 	conn, err := s.client.Open(c.relayCtx, id, relayLabelLink)
 	if err != nil {
+		c.noteRelayDial(id, err)
 		c.log.Debug("relay link failed", "device", peer.DeviceName, "err", err)
 		return
 	}
 	l, err := c.links.DialConn(conn, peer)
 	if err != nil {
+		c.noteRelayDial(id, err)
 		c.log.Debug("relay link failed", "device", peer.DeviceName, "err", err)
 		return
 	}
+	c.noteRelayDial(id, nil)
 	l.Relayed, l.Payload = true, s.client.Payload(id)
 	c.attach(l)
+}
+
+// noteRelayDial records the outcome of a relay dial for the retry backoff.
+func (c *Core) noteRelayDial(id string, err error) {
+	c.mu.Lock()
+	c.noteDial(c.relayBackoff, id, err)
+	c.mu.Unlock()
 }
 
 func (c *Core) relayIncoming(s *relaySession, from, label string, conn net.Conn) {

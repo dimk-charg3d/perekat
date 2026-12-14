@@ -25,6 +25,10 @@ type Peer struct {
 // networkPoll is how often the set of local networks is checked for changes.
 const networkPoll = 5 * time.Second
 
+// announceWindow is how long an announcement from the same device is ignored
+// after the first one, so a device that repeats itself cannot flood the core.
+const announceWindow = 2 * time.Second
+
 // Service announces this device and reports the peers it hears.
 //
 // It announces at startup, when the machine joins a network and on Refresh,
@@ -35,11 +39,40 @@ type Service struct {
 	Log  *slog.Logger
 
 	refresh chan struct{}
+
+	seenMu sync.Mutex
+	seen   map[string]time.Time
+	window time.Duration
 }
 
 // New prepares a discovery service for the given identity.
 func New(self protocol.Identity, log *slog.Logger) *Service {
-	return &Service{Self: self, Log: log, refresh: make(chan struct{}, 1)}
+	return &Service{
+		Self:    self,
+		Log:     log,
+		refresh: make(chan struct{}, 1),
+		seen:    make(map[string]time.Time),
+		window:  announceWindow,
+	}
+}
+
+// allow reports whether an announcement from id at now may be passed on. The
+// first one in a window is; repeats are dropped.
+func (s *Service) allow(id string, now time.Time) bool {
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	if last, ok := s.seen[id]; ok && now.Sub(last) < s.window {
+		return false
+	}
+	// Prune expired entries so a long-running daemon does not grow the map
+	// with every device it has ever heard.
+	for key, at := range s.seen {
+		if now.Sub(at) >= s.window {
+			delete(s.seen, key)
+		}
+	}
+	s.seen[id] = now
+	return true
 }
 
 // Refresh announces this device again, to reach devices that missed it.
@@ -82,6 +115,9 @@ func (s *Service) Run(ctx context.Context, peers chan<- Peer) error {
 			s.Log.Debug("ignored discovery packet", "from", from, "err", err)
 			continue
 		}
+		if !s.allow(peer.Identity.DeviceID, time.Now()) {
+			continue
+		}
 		select {
 		case peers <- peer:
 		case <-ctx.Done():
@@ -116,7 +152,13 @@ var (
 	netsMu     sync.Mutex
 	hostNets   []*net.IPNet
 	hostNetsOK bool
+	// lastNets keeps the last good enumeration, so a network stack that is
+	// briefly unavailable (sleep, VPN switch) does not look like "no network".
+	lastNets []*net.IPNet
 )
+
+// listInterfaces is a hook for tests that simulate a failing network stack.
+var listInterfaces = net.Interfaces
 
 // SetLocalNets tells discovery which addresses this device has. Android does
 // not let a program list its own network interfaces, so the application
@@ -146,7 +188,13 @@ func localNets() []*net.IPNet {
 	if ok {
 		return nets
 	}
-	ifaces, _ := net.Interfaces()
+	ifaces, err := listInterfaces()
+	if err != nil {
+		netsMu.Lock()
+		defer netsMu.Unlock()
+		return lastNets
+	}
+	var out []*net.IPNet
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 {
 			continue
@@ -158,11 +206,14 @@ func localNets() []*net.IPNet {
 				if iface.Flags&net.FlagBroadcast == 0 || iface.Flags&net.FlagLoopback != 0 {
 					ipnet = &net.IPNet{IP: ipnet.IP}
 				}
-				nets = append(nets, ipnet)
+				out = append(out, ipnet)
 			}
 		}
 	}
-	return nets
+	netsMu.Lock()
+	lastNets = out
+	netsMu.Unlock()
+	return out
 }
 
 func (s *Service) parse(data []byte, from net.Addr) (Peer, error) {

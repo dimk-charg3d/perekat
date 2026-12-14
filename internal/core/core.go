@@ -122,8 +122,12 @@ type Core struct {
 	mu      sync.Mutex
 	devices map[string]*device
 	dialing map[string]bool
-	remote  *remote
-	kvm     kvm
+	// dialBackoff and relayBackoff space retries of outgoing dials per device,
+	// so a flapping network does not make every device hammer every other.
+	dialBackoff  map[string]*backoff
+	relayBackoff map[string]*backoff
+	remote       *remote
+	kvm          kvm
 
 	injectMu      sync.Mutex
 	injector      input.Injector
@@ -175,15 +179,17 @@ func New(log *slog.Logger, links link.Config, store *trust.Store, dir string) (*
 		return nil, err
 	}
 	c := &Core{
-		log:       log,
-		links:     links,
-		trust:     store,
-		localSPKI: leaf.RawSubjectPublicKeyInfo,
-		bus:       event.New(),
-		dir:       dir,
-		devices:   map[string]*device{},
-		dialing:   map[string]bool{},
-		incoming:  make(chan struct{}, maxIncomingHandshakes),
+		log:          log,
+		links:        links,
+		trust:        store,
+		localSPKI:    leaf.RawSubjectPublicKeyInfo,
+		bus:          event.New(),
+		dir:          dir,
+		devices:      map[string]*device{},
+		dialing:      map[string]bool{},
+		dialBackoff:  map[string]*backoff{},
+		relayBackoff: map[string]*backoff{},
+		incoming:     make(chan struct{}, maxIncomingHandshakes),
 	}
 	c.loadSettings()
 	return c, nil
@@ -234,7 +240,8 @@ func (c *Core) HandlePeer(ctx context.Context, p discovery.Peer) {
 	}
 	c.mu.Lock()
 	// A device reached through the relay is dialled anyway: a direct link is better.
-	if d := c.devices[id]; (d != nil && d.link != nil && (!d.link.Relayed || c.preferRelay())) || c.dialing[id] {
+	if d := c.devices[id]; (d != nil && d.link != nil && (!d.link.Relayed || c.preferRelay())) || c.dialing[id] ||
+		!c.backoffFor(c.dialBackoff, id).ready(time.Now()) {
 		c.mu.Unlock()
 		return
 	}
@@ -245,6 +252,7 @@ func (c *Core) HandlePeer(ctx context.Context, p discovery.Peer) {
 		l, err := c.links.Dial(ctx, p.Addr, p.Identity)
 		c.mu.Lock()
 		delete(c.dialing, id)
+		c.noteDial(c.dialBackoff, id, err)
 		c.mu.Unlock()
 		if err != nil {
 			c.log.Debug("outgoing link failed", "device", p.Identity.DeviceName, "err", err)
@@ -252,6 +260,29 @@ func (c *Core) HandlePeer(ctx context.Context, p discovery.Peer) {
 		}
 		c.attach(l)
 	}()
+}
+
+// keepNewLink decides whether a newly established link should replace the
+// current one for the same device.
+func keepNewLink(old, next *link.Link, selfID string, preferRelay bool) bool {
+	if old == nil {
+		return true
+	}
+	if old.Relayed != next.Relayed {
+		// Never trade a link of the preferred kind for one of the other: by
+		// default a direct link for one through the relay.
+		return next.Relayed == preferRelay
+	}
+	// Two perekat devices that hear each other at once both dial, and each
+	// would keep a different connection. Agree on the one dialled by the
+	// device with the smaller id. Other implementations keep the newest.
+	if speaksPerekat(next.Peer) {
+		wantDialed := selfID < next.Peer.DeviceID
+		if old.Dialed == wantDialed && next.Dialed != wantDialed {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Core) attach(l *link.Link) {
@@ -274,25 +305,14 @@ func (c *Core) attach(l *link.Link) {
 	}
 	old := d.link
 	fresh := old == nil
-	// Two perekat devices that hear each other at once both dial, and each
-	// would keep a different connection. Agree on the one dialled by the
-	// device with the smaller id. Other implementations keep the newest.
-	if old != nil && old.Relayed != l.Relayed && old.Relayed == c.preferRelay() {
-		// Never trade a link of the preferred kind for one of the other:
-		// by default a direct link for one through the relay.
+	if old != nil && !keepNewLink(old, l, c.links.Self.DeviceID, c.preferRelay()) {
 		c.mu.Unlock()
 		l.Close()
 		return
 	}
-	if old != nil && old.Relayed == l.Relayed && speaksPerekat(l.Peer) {
-		wantDialed := c.links.Self.DeviceID < id
-		if old.Dialed == wantDialed && l.Dialed != wantDialed {
-			c.mu.Unlock()
-			l.Close()
-			return
-		}
-	}
 	d.link, d.identity, d.addr = l, l.Peer, l.RemoteIP()
+	c.backoffFor(c.dialBackoff, id).ok()
+	c.backoffFor(c.relayBackoff, id).ok()
 	// Capabilities are negotiated again on every link. A perekat peer that
 	// never sends perekat.caps keeps the base version; a foreign peer has no
 	// perekat features at all.
@@ -373,6 +393,11 @@ func (c *Core) noteDisconnected(l *link.Link) {
 	c.log.Info("disconnected", "device", l.Peer.DeviceName)
 	c.bus.PublishTopic(event.TopicDeviceDisconnected, map[string]any{"id": l.Peer.DeviceID, "name": l.Peer.DeviceName})
 	c.bus.PublishTopic(event.TopicLinkClosed, map[string]any{"id": l.Peer.DeviceID})
+	// Do not wait for the next discovery round: if a relay is configured, try
+	// it now so a lost direct link hands over immediately.
+	if s := c.currentRelay(); s != nil {
+		go c.relayDial(s, l.Peer)
+	}
 }
 
 // Events is the bus of facts about devices, links and settings.
