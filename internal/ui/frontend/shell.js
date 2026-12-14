@@ -304,7 +304,7 @@ window.addEventListener("load", async () => {
   document.documentElement.lang = language;
   await refresh();
   const first = await api.InitialView();
-  if (first === "relay" || first === "settings" || first === "clipboard") show({ kind: first });
+  if (first === "relay" || first === "settings" || first === "clipboard" || first === "agents") show({ kind: first });
   const usable = first === "device" && state && state.devices.find((d) => d.paired && d.connected);
   if (usable) show({ kind: "device", id: usable.id });
   if (first === "files") show({ kind: "files", id: SELF, path: (await api.InitialPath()) || "" });
