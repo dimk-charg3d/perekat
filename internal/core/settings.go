@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/charg3d/perekat/internal/desktop"
+	"github.com/charg3d/perekat/internal/event"
 	"github.com/charg3d/perekat/internal/identity"
 	"github.com/charg3d/perekat/internal/link"
 )
@@ -114,7 +115,11 @@ func (c *Core) saveStored() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(c.settingsPath(), data, 0o600)
+	if err := writeFileAtomic(c.settingsPath(), data, 0o600); err != nil {
+		return err
+	}
+	c.bus.PublishTopic(event.TopicSettingsChanged, nil)
+	return nil
 }
 
 func (c *Core) loadSettings() {

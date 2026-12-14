@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/charg3d/perekat/internal/discovery"
+	"github.com/charg3d/perekat/internal/event"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
@@ -114,6 +115,9 @@ type Core struct {
 	links     link.Config
 	trust     *trust.Store
 	localSPKI []byte
+	// bus carries facts about devices, links and settings to whoever
+	// listens: the UI, audit and metrics.
+	bus *event.Bus
 
 	mu      sync.Mutex
 	devices map[string]*device
@@ -168,6 +172,7 @@ func New(log *slog.Logger, links link.Config, store *trust.Store, dir string) (*
 		links:     links,
 		trust:     store,
 		localSPKI: leaf.RawSubjectPublicKeyInfo,
+		bus:       event.New(),
 		dir:       dir,
 		devices:   map[string]*device{},
 		dialing:   map[string]bool{},
@@ -291,6 +296,7 @@ func (c *Core) attach(l *link.Link) {
 	}
 	paired := c.trust.Matches(id, l.Cert.Raw)
 	c.log.Info("connected", "device", l.Peer.DeviceName, "addr", l.RemoteIP(), "paired", paired, "relayed", l.Relayed)
+	c.bus.PublishTopic(event.TopicDeviceConnected, map[string]any{"id": id, "name": l.Peer.DeviceName})
 	if paired {
 		go c.greet(l)
 	}
@@ -327,6 +333,12 @@ func (c *Core) readLoop(l *link.Link) {
 		c.log.Debug("unhandled packet", "device", l.Peer.DeviceName, "type", p.Type)
 	}
 	l.Close()
+	c.noteDisconnected(l)
+}
+
+// noteDisconnected clears the link of a device if it is still the current
+// one and publishes the fact.
+func (c *Core) noteDisconnected(l *link.Link) {
 	c.mu.Lock()
 	d := c.devices[l.Peer.DeviceID]
 	current := d != nil && d.link == l
@@ -339,9 +351,17 @@ func (c *Core) readLoop(l *link.Link) {
 		}
 	}
 	c.mu.Unlock()
-	if current {
-		c.log.Info("disconnected", "device", l.Peer.DeviceName)
+	if !current {
+		return
 	}
+	c.log.Info("disconnected", "device", l.Peer.DeviceName)
+	c.bus.PublishTopic(event.TopicDeviceDisconnected, map[string]any{"id": l.Peer.DeviceID, "name": l.Peer.DeviceName})
+	c.bus.PublishTopic(event.TopicLinkClosed, map[string]any{"id": l.Peer.DeviceID})
+}
+
+// Events is the bus of facts about devices, links and settings.
+func (c *Core) Events() *event.Bus {
+	return c.bus
 }
 
 func (c *Core) handlePair(l *link.Link, p protocol.Packet) {
@@ -418,12 +438,14 @@ func (c *Core) remember(l *link.Link) {
 	if err != nil {
 		c.log.Error("cannot save pairing", "err", err)
 	}
+	c.bus.PublishTopic(event.TopicDevicePaired, map[string]any{"id": l.Peer.DeviceID, "name": l.Peer.DeviceName})
 }
 
 func (c *Core) forget(id string) {
 	if err := c.trust.Remove(id); err != nil {
 		c.log.Error("cannot remove pairing", "err", err)
 	}
+	c.bus.PublishTopic(event.TopicDeviceUnpaired, map[string]any{"id": id})
 }
 
 // key derives the code shown on both devices during pairing: a hash of the two
