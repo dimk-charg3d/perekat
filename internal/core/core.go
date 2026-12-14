@@ -160,7 +160,14 @@ type Core struct {
 	transferMu sync.Mutex
 	transfers  []*transfer
 	transferID int
+
+	// incoming bounds the connections that may sit in a TLS handshake at
+	// once, so an unpaired host cannot exhaust goroutines and buffers.
+	incoming chan struct{}
 }
+
+// maxIncomingHandshakes is how many connections may handshake at once.
+const maxIncomingHandshakes = 32
 
 func New(log *slog.Logger, links link.Config, store *trust.Store, dir string) (*Core, error) {
 	leaf, err := x509.ParseCertificate(links.Cert.Certificate[0])
@@ -176,6 +183,7 @@ func New(log *slog.Logger, links link.Config, store *trust.Store, dir string) (*
 		dir:       dir,
 		devices:   map[string]*device{},
 		dialing:   map[string]bool{},
+		incoming:  make(chan struct{}, maxIncomingHandshakes),
 	}
 	c.loadSettings()
 	return c, nil
@@ -199,7 +207,15 @@ func (c *Core) Serve(ctx context.Context, ln net.Listener) error {
 			conn.Close()
 			continue
 		}
+		select {
+		case c.incoming <- struct{}{}:
+		default:
+			// Enough connections are already in the handshake.
+			conn.Close()
+			continue
+		}
 		go func() {
+			defer func() { <-c.incoming }()
 			l, err := c.links.Accept(conn)
 			if err != nil {
 				c.log.Debug("incoming link failed", "from", conn.RemoteAddr(), "err", err)
