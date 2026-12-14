@@ -30,5 +30,5 @@ function codeView(text, ext) {
   }
   code.append(text.slice(at));
   const gutter = h("pre", { class: "code-gutter" }, Array.from({ length: lines }, (_, i) => i + 1).join("\n"));
-  return h("div", { class: "code" }, gutter, code);
+  return h("div", { class: "code-view" }, gutter, code);
 }

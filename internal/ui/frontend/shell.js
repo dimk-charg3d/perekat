@@ -164,6 +164,21 @@ function longStatus(d) {
 
 const dotClass = (d) => "dot" + (d.pairing ? " wait" : d.connected && d.paired ? " on" : "");
 
+// linkBadge is the compact channel indicator of a device: LAN or relay and,
+// when the daemon reports it, the round-trip time. The details stay in the
+// tooltip; a device that dropped after being online says it is reconnecting.
+const wasOnline = new Set();
+function linkBadge(d) {
+  if (d.connected) {
+    wasOnline.add(d.id);
+    const ms = [d.rttMs, d.latencyMs, d.link && d.link.rttMs].find((x) => typeof x === "number" && x >= 0);
+    const channel = d.relayed ? t("linkRelay") : t("linkLan");
+    return h("span", { class: "link-badge" + (d.relayed ? " relay" : ""), title: t("linkHint") + " · " + longStatus(d) }, h("i", { class: "dot" }), channel + (ms === undefined ? "" : " · " + Math.round(ms) + " ms"));
+  }
+  if (!d.paired || !wasOnline.has(d.id)) return null;
+  return h("span", { class: "link-badge reconnecting", title: t("linkReconnectHint") }, t("reconnecting"));
+}
+
 // Navigation and refresh
 
 const backHome = () => h("button", { class: "back-home", onclick: () => show({ kind: "home" }) }, h("span", { class: "button-icon", icon: "back" }), t("devices"));

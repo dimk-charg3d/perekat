@@ -15,6 +15,11 @@ const texts = {
     wantsPair: "Хочет сопряжение",
     waitingPair: "Ждём подтверждения",
     charging: "заряжается",
+    linkLan: "LAN",
+    linkRelay: "Relay",
+    reconnecting: "Переподключение…",
+    linkHint: "Канал связи",
+    linkReconnectHint: "Связь потеряна, устройство переподключается",
 
     pick: "Выберите устройство",
     pickText: "Устройства в вашей сети появятся в списке слева.",
@@ -308,6 +313,11 @@ const texts = {
     wantsPair: "Wants to pair",
     waitingPair: "Waiting for approval",
     charging: "charging",
+    linkLan: "LAN",
+    linkRelay: "Relay",
+    reconnecting: "Reconnecting…",
+    linkHint: "Connection",
+    linkReconnectHint: "The connection dropped; the device is reconnecting",
 
     pick: "Choose a device",
     pickText: "Devices on your network appear in the list on the left.",

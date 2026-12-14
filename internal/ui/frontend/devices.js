@@ -80,7 +80,7 @@ function renderDevice() {
     "header",
     {},
     h("span", { class: "head-icon" + (d.paired ? " paired" : ""), icon: d.type }),
-    h("div", { class: "head-text" }, h("h1", {}, d.name), h("p", { class: "muted" }, h("i", { class: dotClass(d) }), longStatus(d))),
+    h("div", { class: "head-text" }, h("h1", {}, d.name), h("p", { class: "muted" }, h("i", { class: dotClass(d) }), longStatus(d), linkBadge(d))),
     h("button", {
       class: "icon-button",
       title: t("color"),
