@@ -201,7 +201,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 	// File access can be switched off for everybody or for one device.
 	open := trusted || (c.fileAccess() && (l == nil || !c.peerSync(l.Peer.DeviceID).FileAccessOff))
 	allowed := func(path string) bool {
-		return open || c.inShare(path) || within(path, previewDir())
+		return open || c.inShare(path) || contained(path, previewDir())
 	}
 	denied := errors.New("file access is switched off on that device")
 
@@ -218,9 +218,15 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 		}
 		return FSResult{Path: previewDir()}, os.MkdirAll(previewDir(), 0o700)
 	case "share.create":
+		if !open {
+			return FSResult{}, denied
+		}
 		share, err := c.CreateShare(req.To)
 		return FSResult{Path: share.Path}, err
 	case "share.remove":
+		if !open {
+			return FSResult{}, denied
+		}
 		return FSResult{}, c.RemoveShare(req.Path)
 	case "list":
 		if req.Path == "" || req.Path == fsDrives {
@@ -231,12 +237,24 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 		}
 	}
 
-	path := filepath.Clean(req.Path)
-	if !filepath.IsAbs(path) {
-		return FSResult{}, errors.New("not a full path")
+	path, err := resolvePath(req.Path)
+	if err != nil {
+		return FSResult{}, err
 	}
 	if !allowed(path) {
 		return FSResult{}, denied
+	}
+	// resolveAllowed validates a second path of the same request (a
+	// destination, a packed file) against the same policy.
+	resolveAllowed := func(p string) (string, error) {
+		resolved, err := resolvePath(p)
+		if err != nil {
+			return "", err
+		}
+		if !allowed(resolved) {
+			return "", denied
+		}
+		return resolved, nil
 	}
 
 	// What only looks at files.
@@ -259,16 +277,19 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 	case "props":
 		return properties(path)
 	case "zip":
+		paths := make([]string, 0, len(req.Paths))
 		for _, p := range req.Paths {
-			if !filepath.IsAbs(p) || !allowed(filepath.Clean(p)) {
+			resolved, err := resolveAllowed(p)
+			if err != nil {
 				return FSResult{}, denied
 			}
+			paths = append(paths, resolved)
 		}
-		made, err := packZip(req.Paths, path)
+		made, err := packZip(paths, path)
 		return FSResult{Path: made}, err
 	case "unzip":
-		to := filepath.Clean(req.To)
-		if !filepath.IsAbs(to) || !allowed(to) {
+		to, err := resolveAllowed(req.To)
+		if err != nil {
 			return FSResult{}, denied
 		}
 		made, err := unpack(path, to)
@@ -299,7 +320,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 				flags |= os.O_EXCL
 			}
 			var f *os.File
-			if f, err = os.OpenFile(path, flags, 0o644); err == nil {
+			if f, err = openNoFollow(path, flags, 0o644); err == nil {
 				err = f.Close()
 			}
 		}
@@ -312,7 +333,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 	}
 	switch req.Op {
 	case "write":
-		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		f, err := openNoFollow(path, os.O_WRONLY, 0)
 		if err != nil {
 			return FSResult{}, plain(err)
 		}
@@ -322,14 +343,23 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 		}
 		return FSResult{}, plain(err)
 	case "truncate":
-		return FSResult{}, plain(os.Truncate(path, req.Size))
+		f, err := openNoFollow(path, os.O_WRONLY, 0)
+		if err != nil {
+			return FSResult{}, plain(err)
+		}
+		err = f.Truncate(req.Size)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return FSResult{}, plain(err)
 	case "recv":
 		return FSResult{}, c.acceptFile(l, path, req.Port, req.Size)
 	case "copy":
-		if !filepath.IsAbs(req.To) || !allowed(filepath.Clean(req.To)) {
+		to, err := resolveAllowed(req.To)
+		if err != nil {
 			return FSResult{}, errors.New("not a folder that can be copied to")
 		}
-		dst := uniquePath(filepath.Join(filepath.Clean(req.To), filepath.Base(path)))
+		dst := uniquePath(filepath.Join(to, filepath.Base(path)))
 		if within(dst, path) {
 			return FSResult{}, errors.New("a folder cannot be copied into itself")
 		}
@@ -355,8 +385,8 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 	case "replace":
 		// What a program does when it saves: the new file takes the place
 		// of the old one in a single step.
-		to := filepath.Clean(req.To)
-		if !filepath.IsAbs(to) || !allowed(to) || c.protected(to) {
+		to, err := resolveAllowed(req.To)
+		if err != nil || c.protected(to) {
 			return FSResult{}, errors.New("not a place that can be written to")
 		}
 		return FSResult{}, plain(os.Rename(path, to))
@@ -366,10 +396,11 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 		}
 		return FSResult{}, moveTo(path, filepath.Join(filepath.Dir(path), req.To))
 	case "move":
-		if !filepath.IsAbs(req.To) || !allowed(filepath.Clean(req.To)) {
+		to, err := resolveAllowed(req.To)
+		if err != nil {
 			return FSResult{}, errors.New("not a folder that can be moved to")
 		}
-		dst := filepath.Join(filepath.Clean(req.To), filepath.Base(path))
+		dst := filepath.Join(to, filepath.Base(path))
 		if within(dst, path) {
 			return FSResult{}, errors.New("a folder cannot be moved into itself")
 		}
@@ -379,13 +410,20 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 }
 
 // protected reports whether path is a folder perekat itself relies on.
+// Paths are compared after resolving symlinks, so a link to a protected
+// folder does not slip past.
 func (c *Core) protected(path string) bool {
-	home, _ := os.UserHomeDir()
-	if path == filepath.Dir(path) || path == home || path == sharesRoot() || path == NetDir() {
+	if path == filepath.Dir(path) {
 		return true
 	}
+	home, _ := os.UserHomeDir()
+	for _, root := range []string{home, sharesRoot(), NetDir()} {
+		if samePath(path, root) {
+			return true
+		}
+	}
 	for _, share := range c.Shares() {
-		if share.Path == path {
+		if samePath(path, share.Path) {
 			return true
 		}
 	}
@@ -499,7 +537,7 @@ func readChunk(path string, offset int64, length int) ([]byte, error) {
 	if length <= 0 || length > fsChunk {
 		length = fsChunk
 	}
-	f, err := os.Open(path)
+	f, err := openNoFollow(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, plain(err)
 	}

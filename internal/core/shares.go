@@ -43,7 +43,7 @@ func (c *Core) Shares() []Share {
 
 func (c *Core) inShare(path string) bool {
 	for _, share := range c.Shares() {
-		if within(path, share.Path) {
+		if contained(path, share.Path) {
 			return true
 		}
 	}

@@ -209,7 +209,7 @@ func (c *Core) acceptFile(l *link.Link, path string, port int, size int64) error
 	if l == nil {
 		return errors.New("unknown file operation")
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	f, err := openNoFollow(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return plain(err)
 	}
