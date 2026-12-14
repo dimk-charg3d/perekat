@@ -25,6 +25,7 @@ import (
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
 	"github.com/charg3d/perekat/internal/stream"
+	"github.com/charg3d/perekat/internal/task"
 	"github.com/charg3d/perekat/internal/trust"
 )
 
@@ -179,6 +180,9 @@ type Core struct {
 	// incoming bounds the connections that may sit in a TLS handshake at
 	// once, so an unpaired host cannot exhaust goroutines and buffers.
 	incoming chan struct{}
+
+	// tasks runs request/update jobs arriving over the stream layer.
+	tasks *task.Registry
 }
 
 // maxIncomingHandshakes is how many connections may handshake at once.
@@ -201,6 +205,10 @@ func New(log *slog.Logger, links link.Config, store *trust.Store, dir string) (*
 		dialBackoff:  map[string]*backoff{},
 		relayBackoff: map[string]*backoff{},
 		incoming:     make(chan struct{}, maxIncomingHandshakes),
+	}
+	c.tasks = task.NewRegistry()
+	if err := c.tasks.Register("perekat.health", c.taskHealth); err != nil {
+		return nil, err
 	}
 	c.loadSettings()
 	return c, nil
@@ -358,6 +366,10 @@ func (c *Core) attach(l *link.Link) {
 
 func (c *Core) readLoop(l *link.Link) {
 	routes := c.packetRoutes()
+	mux, streamIn := c.startMux(l)
+	if streamIn != nil {
+		defer close(streamIn)
+	}
 	for {
 		p, err := l.Receive()
 		if errors.Is(err, link.ErrMalformed) {
@@ -365,6 +377,13 @@ func (c *Core) readLoop(l *link.Link) {
 		}
 		if err != nil {
 			break
+		}
+		if p.Type == stream.TypeStream && streamIn != nil {
+			select {
+			case streamIn <- p:
+			case <-mux.Done():
+			}
+			continue
 		}
 		if p.Type == protocol.TypePair {
 			c.handlePair(l, p)
@@ -386,6 +405,16 @@ func (c *Core) readLoop(l *link.Link) {
 		c.log.Debug("unhandled packet", "device", l.Peer.DeviceName, "type", p.Type)
 	}
 	l.Close()
+	if mux != nil {
+		mux.Close()
+		c.mu.Lock()
+		d := c.devices[l.Peer.DeviceID]
+		if d != nil && d.mux == mux {
+			d.mux = nil
+		}
+		c.mu.Unlock()
+		c.bus.PublishTopic(event.TopicStreamClosed, map[string]any{"id": l.Peer.DeviceID})
+	}
 	c.noteDisconnected(l)
 }
 
@@ -420,6 +449,11 @@ func (c *Core) noteDisconnected(l *link.Link) {
 // Events is the bus of facts about devices, links and settings.
 func (c *Core) Events() *event.Bus {
 	return c.bus
+}
+
+// Tasks is the registry that serves task requests coming over the stream layer.
+func (c *Core) Tasks() *task.Registry {
+	return c.tasks
 }
 
 func (c *Core) handlePair(l *link.Link, p protocol.Packet) {

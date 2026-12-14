@@ -14,6 +14,7 @@ func TestDeviceHealthConnected(t *testing.T) {
 	const id = "peer-1"
 	l := testLink(t, c, id, "Peer", "desktop")
 	l.Relayed = true
+	l.Peer.IncomingCapabilities = []string{protocol.TypeStream}
 	d := &device{
 		identity:    l.Peer,
 		link:        l,

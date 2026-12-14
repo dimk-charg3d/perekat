@@ -61,6 +61,8 @@ const (
 	// TypeHeartbeat is a liveness probe between perekat devices. The link
 	// layer answers it and never hands it to the packet handlers.
 	TypeHeartbeat = "perekat.heartbeat"
+	// TypeStream carries one frame of the multiplexed stream layer.
+	TypeStream = "perekat.stream"
 )
 
 // Capabilities are the packet types perekat both sends and accepts. Other
@@ -89,6 +91,7 @@ var Capabilities = []string{
 	TypeRing,
 	TypeBattery,
 	TypeHeartbeat,
+	TypeStream,
 }
 
 // Packet is a single newline-terminated JSON message. A packet may announce a

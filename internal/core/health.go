@@ -1,6 +1,10 @@
 package core
 
-import "time"
+import (
+	"time"
+
+	"github.com/charg3d/perekat/internal/protocol"
+)
 
 // LinkHealth is live telemetry of the connection to one device. It is meant
 // for diagnostics, not for decisions: the link itself is the source of truth.
@@ -46,7 +50,7 @@ func health(d *device) *LinkHealth {
 		h.UptimeSec = int64(time.Since(d.connectedAt).Seconds())
 	}
 	h.RTTMs = d.link.RTT().Milliseconds()
-	h.Streams = d.caps.Supports("stream", 1) || d.mux != nil
+	h.Streams = d.mux != nil || (d.caps.Supports("stream", 1) && accepts(d.identity, protocol.TypeStream))
 	if d.mux != nil {
 		h.ActiveStreams = d.mux.ActiveStreams()
 	}

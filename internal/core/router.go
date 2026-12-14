@@ -17,6 +17,7 @@ var ignoredPackets = map[string]string{
 	protocol.TypeScroll:    "marks fine wheel support; never sent",
 	protocol.TypeIdentity:  "exchanged by the link handshake before packets are read",
 	protocol.TypeHeartbeat: "answered by the link layer before packets are dispatched",
+	protocol.TypeStream:    "carried to the stream mux when both sides support it",
 }
 
 // packetRoutes is the dispatch table of readLoop. Pairing is handled before

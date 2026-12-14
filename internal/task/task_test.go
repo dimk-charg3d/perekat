@@ -211,3 +211,29 @@ func TestConcurrentTasks(t *testing.T) {
 }
 
 var _ stream.Stream = (*fakeStream)(nil)
+
+func TestDispatchObserved(t *testing.T) {
+	h := func(ctx context.Context, req Request, emit func(Update)) (json.RawMessage, error) {
+		emit(Update{State: StateRunning, Progress: 0.5, Message: "half"})
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+	r := mustRegistry(t, "echo", h)
+	s := newFakeStream(Request{ID: "t1", Service: "echo"})
+
+	var seen []Update
+	if err := r.DispatchObserved(context.Background(), s, func(u Update) { seen = append(seen, u) }); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	written := s.updates(t)
+	if len(seen) != len(written) {
+		t.Fatalf("observer saw %d updates, stream got %d", len(seen), len(written))
+	}
+	for i := range seen {
+		if seen[i].ID != "t1" || seen[i].State != written[i].State || seen[i].Progress != written[i].Progress {
+			t.Errorf("update %d observed as %+v, written as %+v", i, seen[i], written[i])
+		}
+	}
+	if last := seen[len(seen)-1]; last.State != StateDone || string(last.Result) != `{"ok":true}` {
+		t.Errorf("final update = %+v, want done with the result", last)
+	}
+}

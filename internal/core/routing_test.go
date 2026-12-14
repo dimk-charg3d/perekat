@@ -126,6 +126,7 @@ var capabilityRouting = map[string]capabilityRoute{
 	protocol.TypePeer:             deliberatelyIgnored, // marks a perekat device; never sent
 	protocol.TypeScroll:           deliberatelyIgnored, // marks fine wheel support; never sent
 	protocol.TypeHeartbeat:        deliberatelyIgnored, // answered by the link layer, never reaches readLoop
+	protocol.TypeStream:           deliberatelyIgnored, // carried to the stream mux, not the packet table
 	protocol.TypeCaps:             routed,
 	protocol.TypeInput:            routed,
 	protocol.TypeFSRequest:        routed,
@@ -161,7 +162,7 @@ func TestCapabilityRoutingTable(t *testing.T) {
 	}
 	// Marker types and the link-level heartbeat are ignored by readLoop.
 	for typ, route := range capabilityRouting {
-		wantIgnored := typ == protocol.TypePeer || typ == protocol.TypeScroll || typ == protocol.TypeHeartbeat
+		wantIgnored := typ == protocol.TypePeer || typ == protocol.TypeScroll || typ == protocol.TypeHeartbeat || typ == protocol.TypeStream
 		if (route == deliberatelyIgnored) != wantIgnored {
 			t.Errorf("%q routing = %v, want ignored = %v", typ, route, wantIgnored)
 		}
@@ -370,7 +371,7 @@ func TestReadLoopRoutesEveryCapability(t *testing.T) {
 	}
 
 	unhandled := rec.unhandled()
-	for _, typ := range []string{protocol.TypePeer, protocol.TypeScroll} {
+	for _, typ := range []string{protocol.TypePeer, protocol.TypeScroll, protocol.TypeStream} {
 		if unhandled[typ] != 1 {
 			t.Errorf("%q was unhandled %d times, want once", typ, unhandled[typ])
 		}

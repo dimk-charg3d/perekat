@@ -57,6 +57,13 @@ func (r *Registry) Serve(ctx context.Context, s stream.Stream) error {
 // Dispatch reads a Request from s, runs its handler and writes Updates back
 // until a final state, then half-closes the stream.
 func (r *Registry) Dispatch(ctx context.Context, s stream.Stream) error {
+	return r.DispatchObserved(ctx, s, nil)
+}
+
+// DispatchObserved is Dispatch with a hook that sees every Update before it is
+// written to the stream. The hook runs on the dispatch goroutine, so it must
+// not block; publishing an event is the intended use.
+func (r *Registry) DispatchObserved(ctx context.Context, s stream.Stream, observe func(Update)) error {
 	dec := json.NewDecoder(s)
 	var req Request
 	if err := dec.Decode(&req); err != nil {
@@ -79,6 +86,9 @@ func (r *Registry) Dispatch(ctx context.Context, s stream.Stream) error {
 		emu.Lock()
 		defer emu.Unlock()
 		u.ID = req.ID
+		if observe != nil {
+			observe(u)
+		}
 		_ = json.NewEncoder(s).Encode(u)
 	}
 
