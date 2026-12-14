@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -189,18 +190,25 @@ func dial(ctx context.Context, t Target) (*ssh.Client, error) {
 }
 
 // hostKeyCallback refuses a server whose key differs from the one recorded in
-// known_hosts, and accepts a server seen for the first time, as there is
-// nothing to compare its key with.
+// known_hosts, and also refuses a host seen for the first time: trusting it
+// silently would let anyone on the network take the connection, and the sudo
+// password that goes over it. The user trusts a host once with ssh, or writes
+// its key to known_hosts deliberately.
 func hostKeyCallback(knownHostsPath string) ssh.HostKeyCallback {
 	check, err := knownhosts.New(knownHostsPath)
 	if err != nil {
-		return ssh.InsecureIgnoreHostKey()
+		return func(string, net.Addr, ssh.PublicKey) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("no known hosts file at %s: connect once with ssh to trust the server", knownHostsPath)
+			}
+			return fmt.Errorf("cannot read known_hosts: %w", err)
+		}
 	}
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := check(hostname, remote, key)
 		var keyErr *knownhosts.KeyError
 		if errors.As(err, &keyErr) && len(keyErr.Want) == 0 {
-			return nil
+			return fmt.Errorf("%s is a new host (%s): connect once with ssh to trust it", hostname, ssh.FingerprintSHA256(key))
 		}
 		return err
 	}

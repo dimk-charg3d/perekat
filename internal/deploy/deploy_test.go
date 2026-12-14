@@ -85,8 +85,9 @@ func newSigner(t *testing.T) ssh.Signer {
 
 func TestHostKeyCallbackMissingKnownHosts(t *testing.T) {
 	cb := hostKeyCallback(filepath.Join(t.TempDir(), "absent"))
-	if err := cb("example.com:22", nil, newSigner(t).PublicKey()); err != nil {
-		t.Fatalf("missing known_hosts should accept any key, got %v", err)
+	remote := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 22}
+	if err := cb("example.com:22", remote, newSigner(t).PublicKey()); err == nil {
+		t.Fatal("a host with no known_hosts entry was trusted silently")
 	}
 }
 
@@ -106,8 +107,8 @@ func TestHostKeyCallbackKnownHost(t *testing.T) {
 	if err := cb("example.com:22", remote, newSigner(t).PublicKey()); err == nil {
 		t.Fatal("a different key for a known host was accepted")
 	}
-	if err := cb("other.example.com:22", remote, signer.PublicKey()); err != nil {
-		t.Fatalf("unknown host should be accepted: %v", err)
+	if err := cb("other.example.com:22", remote, signer.PublicKey()); err == nil {
+		t.Fatal("an unknown host was trusted silently")
 	}
 }
 
@@ -118,8 +119,8 @@ func TestHostKeyCallbackEmptyKnownHosts(t *testing.T) {
 	}
 	cb := hostKeyCallback(path)
 	remote := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 22}
-	if err := cb("example.com:22", remote, newSigner(t).PublicKey()); err != nil {
-		t.Fatalf("empty known_hosts should accept any key, got %v", err)
+	if err := cb("example.com:22", remote, newSigner(t).PublicKey()); err == nil {
+		t.Fatal("a host with an empty known_hosts was trusted silently")
 	}
 }
 
