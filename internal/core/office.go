@@ -26,7 +26,31 @@ const (
 	extractLimit = 2 << 20
 	sheetRows    = 500
 	archiveLimit = 3000
+
+	// Shared strings of a workbook are kept within these caps: a crafted
+	// file can otherwise make the daemon allocate gigabytes.
+	sharedStringsMax = 100000
+	sharedStringMax  = 64 << 10
+	sharedTotalMax   = 16 << 20
 )
+
+// sharedStrings collects the shared strings of a workbook, bounded.
+type sharedStrings struct {
+	list  []string
+	bytes int
+}
+
+// add keeps one string if there is room.
+func (s *sharedStrings) add(text string) {
+	if len(s.list) >= sharedStringsMax || s.bytes >= sharedTotalMax {
+		return
+	}
+	if len(text) > sharedStringMax {
+		text = text[:sharedStringMax]
+	}
+	s.list = append(s.list, text)
+	s.bytes += len(text)
+}
 
 // extractHTML turns an office document into a simple page.
 func extractHTML(path string) ([]byte, error) {
@@ -208,7 +232,7 @@ func (p *page) xml(f *zip.File, r rules) error {
 
 // sheet writes the first sheets of a workbook as tables.
 func (p *page) sheet(files map[string]*zip.File) error {
-	var shared []string
+	var shared sharedStrings
 	if f := files["xl/sharedStrings.xml"]; f != nil {
 		rc, err := f.Open()
 		if err != nil {
@@ -230,11 +254,11 @@ func (p *page) sheet(files map[string]*zip.File) error {
 				inT = e.Name.Local == "t"
 			case xml.EndElement:
 				if e.Name.Local == "si" {
-					shared = append(shared, cur.String())
+					shared.add(cur.String())
 				}
 				inT = false
 			case xml.CharData:
-				if inT {
+				if inT && cur.Len() < sharedStringMax {
 					cur.Write(e)
 				}
 			}
@@ -306,8 +330,8 @@ func (p *page) sheet(files map[string]*zip.File) error {
 				}
 				value := string(e)
 				if kind == "s" {
-					if n, err := strconv.Atoi(value); err == nil && n < len(shared) {
-						value = shared[n]
+					if n, err := strconv.Atoi(value); err == nil && n < len(shared.list) {
+						value = shared.list[n]
 					}
 				}
 				p.b.WriteString(html.EscapeString(value))
