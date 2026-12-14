@@ -71,9 +71,10 @@ func (c *Core) setTransport(via string, at int64) bool {
 		return false
 	}
 	c.stored.Via, c.stored.ViaTime = via, at
-	data, _ := json.MarshalIndent(c.stored, "", "  ")
 	c.settingsMu.Unlock()
-	os.WriteFile(c.settingsPath(), data, 0o600)
+	if err := c.saveStored(); err != nil {
+		c.log.Warn("settings were not saved", "err", err)
+	}
 	c.log.Info("preferred connection chosen", "relay", via == "relay")
 	if via == "" {
 		// Back to direct links: look for the devices on the local network
@@ -203,9 +204,10 @@ func (c *Core) setMain(m mainPacket) bool {
 		}
 		c.stored.Sync[peer] = s
 	}
-	data, _ := json.MarshalIndent(c.stored, "", "  ")
 	c.settingsMu.Unlock()
-	os.WriteFile(c.settingsPath(), data, 0o600)
+	if err := c.saveStored(); err != nil {
+		c.log.Warn("settings were not saved", "err", err)
+	}
 	for _, peer := range dropped {
 		c.leaveRemote(peer)
 		c.endGuest(peer)

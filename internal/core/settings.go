@@ -76,6 +76,47 @@ func (c *Core) settingsPath() string {
 	return filepath.Join(c.dir, "settings.json")
 }
 
+// writeFileAtomic replaces path in one step: the data goes to a temporary
+// file in the same folder, is synced, and is renamed over the target. A
+// crash or a concurrent reader sees either the old file or the new one,
+// never half of each.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// saveStored writes the settings as they are now. Every writer goes through
+// it, so there is one lock and one atomic write for the whole file.
+func (c *Core) saveStored() error {
+	c.settingsMu.Lock()
+	data, err := json.MarshalIndent(c.stored, "", "  ")
+	c.settingsMu.Unlock()
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(c.settingsPath(), data, 0o600)
+}
+
 func (c *Core) loadSettings() {
 	if data, err := os.ReadFile(c.settingsPath()); err == nil {
 		json.Unmarshal(data, &c.stored)
@@ -150,10 +191,9 @@ func (c *Core) SaveSettings(s Settings) error {
 	if s.DownloadDir == desktop.DownloadsDir() {
 		c.stored.DownloadDir = ""
 	}
-	data, _ := json.MarshalIndent(c.stored, "", "  ")
 	renamed := s.Name != c.links.Self.DeviceName
 	c.settingsMu.Unlock()
-	if err := os.WriteFile(c.settingsPath(), data, 0o600); err != nil {
+	if err := c.saveStored(); err != nil {
 		return err
 	}
 	c.chooseMain(s.Main)

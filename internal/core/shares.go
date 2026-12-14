@@ -93,10 +93,7 @@ func (c *Core) RemoveShare(path string) error {
 }
 
 func (c *Core) sharesChanged() error {
-	c.settingsMu.Lock()
-	data, _ := json.MarshalIndent(c.stored, "", "  ")
-	c.settingsMu.Unlock()
-	if err := os.WriteFile(c.settingsPath(), data, 0o600); err != nil {
+	if err := c.saveStored(); err != nil {
 		return err
 	}
 	for _, l := range c.pairedLinks() {

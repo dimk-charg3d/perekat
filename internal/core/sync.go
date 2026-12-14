@@ -72,9 +72,8 @@ func (c *Core) setPeerSync(id string, p peerSync) error {
 		c.stored.Sync = map[string]peerSync{}
 	}
 	c.stored.Sync[id] = p
-	data, _ := json.MarshalIndent(c.stored, "", "  ")
 	c.settingsMu.Unlock()
-	return os.WriteFile(c.settingsPath(), data, 0o600)
+	return c.saveStored()
 }
 
 // Sync returns what is shared with a device.
