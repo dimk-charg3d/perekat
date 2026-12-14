@@ -173,6 +173,31 @@ func upload(c *core.Core, r *http.Request) error {
 	return c.SendFiles(r.URL.Query().Get("device"), paths)
 }
 
+// APIError is a failed local API call. Code is the machine-readable reason
+// when the daemon sent one; Message is always readable by a person.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string {
+	if e.Code != "" {
+		return e.Code + ": " + e.Message
+	}
+	return e.Message
+}
+
+// WriteError answers with the daemon's JSON error envelope:
+// {"error":{"code":"...","message":"..."}}.
+func WriteError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{"code": code, "message": message},
+	})
+}
+
 // Client calls the running daemon.
 type Client struct {
 	http http.Client
@@ -186,7 +211,8 @@ func NewClient() (*Client, error) {
 	return &Client{http: http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
+				// A dead daemon must fail fast instead of hanging a tool call.
+				d := net.Dialer{Timeout: 3 * time.Second}
 				return d.DialContext(ctx, "unix", path)
 			},
 		},
@@ -427,12 +453,30 @@ func (c *Client) callBody(method, path string, in, out any) error {
 		return fmt.Errorf("daemon is not running (start it with `perekat daemon`): %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(resp.Body)
-		return errors.New(strings.TrimSpace(string(msg)))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return errorFromResponse(resp)
 	}
 	if out == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// errorFromResponse keeps the status code and, when the daemon sent the JSON
+// envelope, its machine-readable code. An older daemon answers with plain
+// text, which becomes the message.
+func errorFromResponse(resp *http.Response) error {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	apiErr := &APIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &body) == nil && body.Error.Message != "" {
+		apiErr.Code, apiErr.Message = body.Error.Code, body.Error.Message
+	}
+	return apiErr
 }

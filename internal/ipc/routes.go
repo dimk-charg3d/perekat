@@ -40,7 +40,7 @@ func routes(c *core.Core) []route {
 func act(do func(device string, r *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := do(r.URL.Query().Get("device"), r); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		}
 	}
 }
