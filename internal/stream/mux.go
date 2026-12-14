@@ -133,6 +133,13 @@ func (m *Mux) peerOdd() bool {
 // Done is closed when the mux stops.
 func (m *Mux) Done() <-chan struct{} { return m.done }
 
+// ActiveStreams is the number of streams currently open.
+func (m *Mux) ActiveStreams() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.streams)
+}
+
 // Err reports why the mux stopped, or nil while it runs.
 func (m *Mux) Err() error {
 	m.errMu.Lock()

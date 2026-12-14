@@ -16,7 +16,7 @@ import (
 )
 
 // TypeStream is the packet type that carries a Frame in its body.
-const TypeStream = "perekat.stream"
+const TypeStream = protocol.TypeStream
 
 // DefaultIdleTimeout is how long a stream may go without data or window
 // traffic before it is reset, when Config.IdleTimeout is left zero.

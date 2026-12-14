@@ -24,6 +24,8 @@ import (
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/stream"
+	"github.com/charg3d/perekat/internal/task"
 	"github.com/charg3d/perekat/internal/trust"
 )
 
@@ -60,6 +62,14 @@ type device struct {
 	office   bool     // the device can convert documents for previews
 	pointer  bool     // the device can follow its pointer, for a shared mouse
 	caps     PeerCaps // negotiated features and limits of the current link
+
+	// mux is the multiplexed stream layer, when both sides support it.
+	mux *stream.Mux
+	// connectedAt, reconnects, everLinked and lastError feed LinkHealth.
+	connectedAt time.Time
+	reconnects  int
+	everLinked  bool
+	lastError   string
 }
 
 // DeviceInfo is the externally visible state of one device.
@@ -98,6 +108,8 @@ type DeviceInfo struct {
 	Shares []Share `json:"shares,omitempty"`
 	// CanConvert is set when the device can convert documents for previews.
 	CanConvert bool `json:"canConvert,omitempty"`
+	// Health is live telemetry of the link: transport, RTT, uptime and more.
+	Health *LinkHealth `json:"health,omitempty"`
 }
 
 // remote is an active remote-control session: the local mouse is captured and
@@ -122,8 +134,12 @@ type Core struct {
 	mu      sync.Mutex
 	devices map[string]*device
 	dialing map[string]bool
-	remote  *remote
-	kvm     kvm
+	// dialBackoff and relayBackoff space retries of outgoing dials per device,
+	// so a flapping network does not make every device hammer every other.
+	dialBackoff  map[string]*backoff
+	relayBackoff map[string]*backoff
+	remote       *remote
+	kvm          kvm
 
 	injectMu      sync.Mutex
 	injector      input.Injector
@@ -164,6 +180,9 @@ type Core struct {
 	// incoming bounds the connections that may sit in a TLS handshake at
 	// once, so an unpaired host cannot exhaust goroutines and buffers.
 	incoming chan struct{}
+
+	// tasks runs request/update jobs arriving over the stream layer.
+	tasks *task.Registry
 }
 
 // maxIncomingHandshakes is how many connections may handshake at once.
@@ -175,15 +194,21 @@ func New(log *slog.Logger, links link.Config, store *trust.Store, dir string) (*
 		return nil, err
 	}
 	c := &Core{
-		log:       log,
-		links:     links,
-		trust:     store,
-		localSPKI: leaf.RawSubjectPublicKeyInfo,
-		bus:       event.New(),
-		dir:       dir,
-		devices:   map[string]*device{},
-		dialing:   map[string]bool{},
-		incoming:  make(chan struct{}, maxIncomingHandshakes),
+		log:          log,
+		links:        links,
+		trust:        store,
+		localSPKI:    leaf.RawSubjectPublicKeyInfo,
+		bus:          event.New(),
+		dir:          dir,
+		devices:      map[string]*device{},
+		dialing:      map[string]bool{},
+		dialBackoff:  map[string]*backoff{},
+		relayBackoff: map[string]*backoff{},
+		incoming:     make(chan struct{}, maxIncomingHandshakes),
+	}
+	c.tasks = task.NewRegistry()
+	if err := c.tasks.Register("perekat.health", c.taskHealth); err != nil {
+		return nil, err
 	}
 	c.loadSettings()
 	return c, nil
@@ -234,7 +259,8 @@ func (c *Core) HandlePeer(ctx context.Context, p discovery.Peer) {
 	}
 	c.mu.Lock()
 	// A device reached through the relay is dialled anyway: a direct link is better.
-	if d := c.devices[id]; (d != nil && d.link != nil && (!d.link.Relayed || c.preferRelay())) || c.dialing[id] {
+	if d := c.devices[id]; (d != nil && d.link != nil && (!d.link.Relayed || c.preferRelay())) || c.dialing[id] ||
+		!c.backoffFor(c.dialBackoff, id).ready(time.Now()) {
 		c.mu.Unlock()
 		return
 	}
@@ -245,6 +271,7 @@ func (c *Core) HandlePeer(ctx context.Context, p discovery.Peer) {
 		l, err := c.links.Dial(ctx, p.Addr, p.Identity)
 		c.mu.Lock()
 		delete(c.dialing, id)
+		c.noteDial(c.dialBackoff, id, err)
 		c.mu.Unlock()
 		if err != nil {
 			c.log.Debug("outgoing link failed", "device", p.Identity.DeviceName, "err", err)
@@ -252,6 +279,29 @@ func (c *Core) HandlePeer(ctx context.Context, p discovery.Peer) {
 		}
 		c.attach(l)
 	}()
+}
+
+// keepNewLink decides whether a newly established link should replace the
+// current one for the same device.
+func keepNewLink(old, next *link.Link, selfID string, preferRelay bool) bool {
+	if old == nil {
+		return true
+	}
+	if old.Relayed != next.Relayed {
+		// Never trade a link of the preferred kind for one of the other: by
+		// default a direct link for one through the relay.
+		return next.Relayed == preferRelay
+	}
+	// Two perekat devices that hear each other at once both dial, and each
+	// would keep a different connection. Agree on the one dialled by the
+	// device with the smaller id. Other implementations keep the newest.
+	if speaksPerekat(next.Peer) {
+		wantDialed := selfID < next.Peer.DeviceID
+		if old.Dialed == wantDialed && next.Dialed != wantDialed {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Core) attach(l *link.Link) {
@@ -274,25 +324,20 @@ func (c *Core) attach(l *link.Link) {
 	}
 	old := d.link
 	fresh := old == nil
-	// Two perekat devices that hear each other at once both dial, and each
-	// would keep a different connection. Agree on the one dialled by the
-	// device with the smaller id. Other implementations keep the newest.
-	if old != nil && old.Relayed != l.Relayed && old.Relayed == c.preferRelay() {
-		// Never trade a link of the preferred kind for one of the other:
-		// by default a direct link for one through the relay.
+	if old != nil && !keepNewLink(old, l, c.links.Self.DeviceID, c.preferRelay()) {
 		c.mu.Unlock()
 		l.Close()
 		return
 	}
-	if old != nil && old.Relayed == l.Relayed && speaksPerekat(l.Peer) {
-		wantDialed := c.links.Self.DeviceID < id
-		if old.Dialed == wantDialed && l.Dialed != wantDialed {
-			c.mu.Unlock()
-			l.Close()
-			return
-		}
-	}
 	d.link, d.identity, d.addr = l, l.Peer, l.RemoteIP()
+	if d.everLinked {
+		d.reconnects++
+	}
+	d.everLinked = true
+	d.connectedAt = time.Now()
+	d.lastError = ""
+	c.backoffFor(c.dialBackoff, id).ok()
+	c.backoffFor(c.relayBackoff, id).ok()
 	// Capabilities are negotiated again on every link. A perekat peer that
 	// never sends perekat.caps keeps the base version; a foreign peer has no
 	// perekat features at all.
@@ -321,6 +366,10 @@ func (c *Core) attach(l *link.Link) {
 
 func (c *Core) readLoop(l *link.Link) {
 	routes := c.packetRoutes()
+	mux, streamIn := c.startMux(l)
+	if streamIn != nil {
+		defer close(streamIn)
+	}
 	for {
 		p, err := l.Receive()
 		if errors.Is(err, link.ErrMalformed) {
@@ -328,6 +377,13 @@ func (c *Core) readLoop(l *link.Link) {
 		}
 		if err != nil {
 			break
+		}
+		if p.Type == stream.TypeStream && streamIn != nil {
+			select {
+			case streamIn <- p:
+			case <-mux.Done():
+			}
+			continue
 		}
 		if p.Type == protocol.TypePair {
 			c.handlePair(l, p)
@@ -349,6 +405,16 @@ func (c *Core) readLoop(l *link.Link) {
 		c.log.Debug("unhandled packet", "device", l.Peer.DeviceName, "type", p.Type)
 	}
 	l.Close()
+	if mux != nil {
+		mux.Close()
+		c.mu.Lock()
+		d := c.devices[l.Peer.DeviceID]
+		if d != nil && d.mux == mux {
+			d.mux = nil
+		}
+		c.mu.Unlock()
+		c.bus.PublishTopic(event.TopicStreamClosed, map[string]any{"id": l.Peer.DeviceID})
+	}
 	c.noteDisconnected(l)
 }
 
@@ -373,11 +439,21 @@ func (c *Core) noteDisconnected(l *link.Link) {
 	c.log.Info("disconnected", "device", l.Peer.DeviceName)
 	c.bus.PublishTopic(event.TopicDeviceDisconnected, map[string]any{"id": l.Peer.DeviceID, "name": l.Peer.DeviceName})
 	c.bus.PublishTopic(event.TopicLinkClosed, map[string]any{"id": l.Peer.DeviceID})
+	// Do not wait for the next discovery round: if a relay is configured, try
+	// it now so a lost direct link hands over immediately.
+	if s := c.currentRelay(); s != nil {
+		go c.relayDial(s, l.Peer)
+	}
 }
 
 // Events is the bus of facts about devices, links and settings.
 func (c *Core) Events() *event.Bus {
 	return c.bus
+}
+
+// Tasks is the registry that serves task requests coming over the stream layer.
+func (c *Core) Tasks() *task.Registry {
+	return c.tasks
 }
 
 func (c *Core) handlePair(l *link.Link, p protocol.Packet) {
@@ -505,7 +581,7 @@ func (c *Core) Devices() []DeviceInfo {
 	}
 	for _, e := range c.trust.List() {
 		if !seen[e.ID] {
-			out = append(out, DeviceInfo{ID: e.ID, Name: e.Name, Type: e.Type, Paired: true})
+			out = append(out, DeviceInfo{ID: e.ID, Name: e.Name, Type: e.Type, Paired: true, Health: offlineHealth(c.devices[e.ID])})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name+out[i].ID < out[j].Name+out[j].ID })
@@ -533,6 +609,7 @@ func (c *Core) info(id string, d *device) DeviceInfo {
 		Battery:    d.battery,
 		Shares:     d.shares,
 		CanConvert: d.office,
+		Health:     health(d),
 	}
 	switch d.state {
 	case pairRequested:

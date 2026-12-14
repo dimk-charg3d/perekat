@@ -1,0 +1,219 @@
+package core
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/charg3d/perekat/internal/event"
+	"github.com/charg3d/perekat/internal/identity"
+	"github.com/charg3d/perekat/internal/link"
+	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/stream"
+	"github.com/charg3d/perekat/internal/task"
+	"github.com/charg3d/perekat/internal/trust"
+)
+
+// newTestCoreID is newTestCore with a chosen device id, so two cores can talk.
+func newTestCoreID(t *testing.T, id string) *Core {
+	t.Helper()
+	dir := t.TempDir()
+	cert, err := identity.LoadOrCreateCert(t.TempDir(), id)
+	if err != nil {
+		t.Fatalf("certificate: %v", err)
+	}
+	store, err := trust.Open(filepath.Join(dir, "paired.json"))
+	if err != nil {
+		t.Fatalf("trust store: %v", err)
+	}
+	c, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), link.Config{
+		Self: protocol.Identity{
+			DeviceID:             id,
+			DeviceName:           "test-" + id[:4],
+			DeviceType:           "desktop",
+			ProtocolVersion:      protocol.Version,
+			IncomingCapabilities: protocol.Capabilities,
+			OutgoingCapabilities: protocol.Capabilities,
+		},
+		Cert: cert,
+	}, store, dir)
+	if err != nil {
+		t.Fatalf("new core: %v", err)
+	}
+	t.Cleanup(c.Close)
+	return c
+}
+
+func leafCert(t *testing.T, c *Core) *x509.Certificate {
+	t.Helper()
+	leaf, err := x509.ParseCertificate(c.links.Cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	return leaf
+}
+
+// pairCores makes each core trust the other's certificate before they link.
+func pairCores(t *testing.T, a, b *Core) {
+	t.Helper()
+	if err := a.trust.Add(trust.Entry{ID: b.Self().DeviceID, Name: "B", Type: "desktop", Cert: leafCert(t, b).Raw}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.trust.Add(trust.Entry{ID: a.Self().DeviceID, Name: "A", Type: "desktop", Cert: leafCert(t, a).Raw}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// connectCores links two cores over loopback and starts both read loops.
+func connectCores(t *testing.T, a, b *Core) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	accepted := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			accepted <- err
+			return
+		}
+		l, err := a.links.Accept(conn)
+		if err != nil {
+			accepted <- err
+			return
+		}
+		a.attach(l)
+		accepted <- nil
+	}()
+
+	conn, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := b.links.DialConn(conn, a.Self())
+	if err != nil {
+		t.Fatalf("dialing core B: %v", err)
+	}
+	b.attach(l)
+	if err := <-accepted; err != nil {
+		t.Fatalf("accepting core A: %v", err)
+	}
+}
+
+func muxOf(t *testing.T, c *Core, peerID string) *stream.Mux {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		var m *stream.Mux
+		if d := c.devices[peerID]; d != nil {
+			m = d.mux
+		}
+		c.mu.Unlock()
+		if m != nil {
+			return m
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stream mux was not started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStreamTaskRoundTrip(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+	connectCores(t, a, b)
+
+	ma := muxOf(t, a, b.Self().DeviceID)
+	_ = muxOf(t, b, a.Self().DeviceID)
+
+	updates, cancel := b.Events().SubscribeTopics(event.TopicTaskState)
+	defer cancel()
+
+	ctx, cancelCtx := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelCtx()
+	s, err := ma.Open(ctx, stream.OpenOptions{Service: taskService})
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	defer s.Close()
+	if err := json.NewEncoder(s).Encode(task.Request{ID: "t1", Service: "perekat.health"}); err != nil {
+		t.Fatalf("send request: %v", err)
+	}
+
+	dec := json.NewDecoder(s)
+	var final task.Update
+	for {
+		var u task.Update
+		if err := dec.Decode(&u); err != nil {
+			t.Fatalf("read update: %v", err)
+		}
+		if u.IsFinal() {
+			final = u
+			break
+		}
+	}
+	if final.State != task.StateDone {
+		t.Fatalf("final state = %q (%s), want done", final.State, final.Err)
+	}
+	var health []LinkHealth
+	if err := json.Unmarshal(final.Result, &health); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if len(health) == 0 {
+		t.Fatal("the health task returned nothing")
+	}
+
+	select {
+	case env := <-updates:
+		if env.Topic != event.TopicTaskState {
+			t.Fatalf("event topic = %q", env.Topic)
+		}
+		if u, ok := env.Payload.(task.Update); !ok || u.ID != "t1" {
+			t.Fatalf("event payload = %#v", env.Payload)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("task progress was not published on the event bus")
+	}
+}
+
+// A peer without the stream capability keeps the old payload path: no mux is
+// started and nothing is forwarded.
+func TestNoMuxWithoutStreamCapability(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	peer := protocol.Identity{
+		DeviceID:             "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb",
+		DeviceName:           "Legacy",
+		DeviceType:           "desktop",
+		ProtocolVersion:      protocol.Version,
+		IncomingCapabilities: []string{protocol.TypePeer},
+		OutgoingCapabilities: []string{protocol.TypePeer},
+	}
+	ours, _ := connectTestLink(t, a, peer)
+	a.attach(ours)
+
+	time.Sleep(50 * time.Millisecond)
+	a.mu.Lock()
+	m := a.devices[peer.DeviceID].mux
+	a.mu.Unlock()
+	if m != nil {
+		t.Fatal("a peer without perekat.stream must not get a mux")
+	}
+	a.mu.Lock()
+	health := health(a.devices[peer.DeviceID])
+	a.mu.Unlock()
+	if health.Streams {
+		t.Error("stream support should be reported as absent")
+	}
+}

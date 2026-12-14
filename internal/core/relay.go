@@ -34,6 +34,15 @@ type RelayStatus struct {
 	Connected  bool   `json:"connected"`
 	// Code lets another device join the same server.
 	Code string `json:"code,omitempty"`
+	// Peers is how many devices the server reports online.
+	Peers int `json:"peers,omitempty"`
+	// LatencyMS is the last measured round trip to the server.
+	LatencyMS int64 `json:"latencyMs,omitempty"`
+	// Reconnects counts how often the connection to the server was re-established.
+	Reconnects int `json:"reconnects,omitempty"`
+	// LastError and LastErrorAt describe the most recent failure.
+	LastError   string    `json:"lastError,omitempty"`
+	LastErrorAt time.Time `json:"lastErrorAt,omitempty"`
 }
 
 type relaySession struct {
@@ -111,7 +120,8 @@ func (c *Core) relayDial(s *relaySession, peer protocol.Identity) {
 	}
 	c.mu.Lock()
 	// With the relay preferred, a direct link is no reason not to dial.
-	if d := c.devices[id]; (d != nil && d.link != nil && (d.link.Relayed || !c.preferRelay())) || c.dialing[id] {
+	if d := c.devices[id]; (d != nil && d.link != nil && (d.link.Relayed || !c.preferRelay())) || c.dialing[id] ||
+		!c.backoffFor(c.relayBackoff, id).ready(time.Now()) {
 		c.mu.Unlock()
 		return
 	}
@@ -125,16 +135,26 @@ func (c *Core) relayDial(s *relaySession, peer protocol.Identity) {
 
 	conn, err := s.client.Open(c.relayCtx, id, relayLabelLink)
 	if err != nil {
+		c.noteRelayDial(id, err)
 		c.log.Debug("relay link failed", "device", peer.DeviceName, "err", err)
 		return
 	}
 	l, err := c.links.DialConn(conn, peer)
 	if err != nil {
+		c.noteRelayDial(id, err)
 		c.log.Debug("relay link failed", "device", peer.DeviceName, "err", err)
 		return
 	}
+	c.noteRelayDial(id, nil)
 	l.Relayed, l.Payload = true, s.client.Payload(id)
 	c.attach(l)
+}
+
+// noteRelayDial records the outcome of a relay dial for the retry backoff.
+func (c *Core) noteRelayDial(id string, err error) {
+	c.mu.Lock()
+	c.noteDial(c.relayBackoff, id, err)
+	c.mu.Unlock()
 }
 
 func (c *Core) relayIncoming(s *relaySession, from, label string, conn net.Conn) {
@@ -157,7 +177,18 @@ func (c *Core) RelayStatus() RelayStatus {
 	if s == nil {
 		return RelayStatus{}
 	}
-	return RelayStatus{Configured: true, Host: s.cfg.Host, Connected: s.client.Connected(), Code: s.cfg.Code()}
+	st := s.client.Status()
+	return RelayStatus{
+		Configured:  true,
+		Host:        s.cfg.Host,
+		Connected:   st.Connected,
+		Code:        s.cfg.Code(),
+		Peers:       st.Peers,
+		LatencyMS:   st.Latency.Milliseconds(),
+		Reconnects:  st.Reconnects,
+		LastError:   st.LastError,
+		LastErrorAt: st.LastErrorAt,
+	}
 }
 
 // RelaySetup installs a relay server on the target machine and joins it.

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"golang.org/x/term"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/deploy"
 	"github.com/charg3d/perekat/internal/desktop"
+	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/ipc"
 	"github.com/charg3d/perekat/internal/mcp"
 	"github.com/charg3d/perekat/internal/phone"
@@ -34,6 +36,7 @@ Usage:
   perekat daemon [-v] [-web ADDR]   run in the foreground: find devices and keep links to them;
                             -web also serves the interface for a browser, e.g. -web 127.0.0.1:8716
   perekat devices           list connected and paired devices
+  perekat doctor            check the daemon, socket, network, relay and peers
   perekat refresh           look for devices again
   perekat pair <device>     ask a device to pair, or accept its request
   perekat unpair <device>   forget a device, or refuse its request
@@ -78,6 +81,8 @@ func main() {
 		err = phoneDaemon(args)
 	case cmd == "devices" && len(args) == 0:
 		err = devices()
+	case cmd == "doctor" && len(args) == 0:
+		err = doctor()
 	case cmd == "refresh" && len(args) == 0:
 		err = withClient(func(c *ipc.Client) error { return c.Refresh() })
 	case cmd == "pair" && len(args) == 1:
@@ -194,6 +199,92 @@ func mcpCommand(args []string) error {
 		return nil
 	}
 	return mcp.New(mcp.NewClient(client)).Run(context.Background())
+}
+
+// doctor checks the parts a local link depends on and prints what it finds.
+// It returns an error only when the daemon cannot be reached: a missing relay
+// or an offline device is reported, not fatal.
+func doctor() error {
+	fmt.Println("perekat doctor")
+	path, err := ipc.SocketPath()
+	if err != nil {
+		return err
+	}
+	fmt.Println("socket:", path)
+
+	client, err := ipc.NewClient()
+	if err != nil {
+		fmt.Println("daemon: NOT running:", err)
+		return err
+	}
+	list, err := client.Devices()
+	if err != nil {
+		fmt.Println("daemon: NOT reachable:", err)
+		return err
+	}
+	fmt.Printf("daemon: reachable, %d device(s)\n", len(list))
+
+	if ips := discovery.LocalIPs(); len(ips) == 0 {
+		fmt.Println("network: no local IPv4 address; discovery may not find anything")
+	} else {
+		parts := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			parts = append(parts, ip.String())
+		}
+		fmt.Println("network:", strings.Join(parts, " "))
+	}
+
+	switch st, err := client.RelayStatus(); {
+	case err != nil:
+		fmt.Println("relay: status failed:", err)
+	case !st.Configured:
+		fmt.Println("relay: not configured")
+	case st.Connected:
+		fmt.Printf("relay: %s connected, %d peer(s), %d ms\n", st.Host, st.Peers, st.LatencyMS)
+	default:
+		fmt.Printf("relay: %s NOT connected\n", st.Host)
+		if st.LastError != "" {
+			fmt.Println("  last error:", st.LastError)
+		}
+	}
+
+	if len(list) == 0 {
+		fmt.Println("devices: none")
+	}
+	for _, d := range list {
+		fmt.Println(deviceHealthLine(d))
+	}
+	return nil
+}
+
+// deviceHealthLine renders one device and its link telemetry.
+func deviceHealthLine(d core.DeviceInfo) string {
+	state := "offline"
+	if h := d.Health; h != nil && h.Transport != "" && h.Transport != "offline" {
+		state = h.Transport
+		if h.RTTMs > 0 {
+			state += fmt.Sprintf(" %d ms", h.RTTMs)
+		}
+		if h.UptimeSec > 0 {
+			state += ", up " + (time.Duration(h.UptimeSec) * time.Second).String()
+		}
+		if h.Reconnects > 0 {
+			state += fmt.Sprintf(", %d reconnect(s)", h.Reconnects)
+		}
+		if h.Streams {
+			state += fmt.Sprintf(", streams (%d active)", h.ActiveStreams)
+		}
+		if h.LastError != "" {
+			state += ", last error: " + h.LastError
+		}
+	} else if h != nil && h.Reconnects > 0 {
+		state += fmt.Sprintf(", %d reconnect(s)", h.Reconnects)
+	}
+	pairing := "unpaired"
+	if d.Paired {
+		pairing = "paired"
+	}
+	return fmt.Sprintf("  %s (%s): %s, %s", d.Name, d.ID, state, pairing)
 }
 
 func status(d core.DeviceInfo) string {
@@ -356,7 +447,14 @@ func relayCommand(args []string) error {
 			if !st.Connected {
 				state = "NOT connected"
 			}
-			fmt.Printf("relay server: %s (%s)\n\nTo add another device, run on it:\n  perekat relay join '%s'\n", st.Host, state, st.Code)
+			fmt.Printf("relay server: %s (%s)\n", st.Host, state)
+			if st.Peers > 0 || st.LatencyMS > 0 {
+				fmt.Printf("devices online: %d, round trip: %d ms\n", st.Peers, st.LatencyMS)
+			}
+			if st.LastError != "" {
+				fmt.Printf("last error: %s\n", st.LastError)
+			}
+			fmt.Printf("\nTo add another device, run on it:\n  perekat relay join '%s'\n", st.Code)
 			return nil
 		case args[0] == "setup" && len(args) == 2:
 			target, err := deploy.ParseTarget(args[1])

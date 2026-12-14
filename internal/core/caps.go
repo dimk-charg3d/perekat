@@ -71,6 +71,8 @@ func LocalCapabilities() []feature.Capability {
 		{Name: "clipboard", Version: one, MinPeer: one},
 		{Name: "files", Version: one, MinPeer: one},
 		{Name: "input", Version: one, MinPeer: one},
+		{Name: "stream", Version: one, MinPeer: one},
+		{Name: "task", Version: one, MinPeer: one},
 	}
 }
 

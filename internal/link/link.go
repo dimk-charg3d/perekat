@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -25,12 +26,22 @@ const (
 	maxIdentitySize  = 8 * 1024
 	readBufferSize   = 64 * 1024
 	maxPacketSize    = 32 << 20
+
+	// DefaultPingInterval is how often a peer that understands heartbeats is
+	// probed. DefaultPongTimeout is how long it has to answer before the link
+	// is closed.
+	DefaultPingInterval = 15 * time.Second
+	DefaultPongTimeout  = 10 * time.Second
 )
 
 // Config holds what this device presents to its peers.
 type Config struct {
 	Self protocol.Identity
 	Cert tls.Certificate
+	// PingInterval and PongTimeout tune dead-peer detection. Zero uses the
+	// defaults; a negative PingInterval turns the heartbeat off.
+	PingInterval time.Duration
+	PongTimeout  time.Duration
 }
 
 // Link is an established encrypted connection to one device.
@@ -45,11 +56,21 @@ type Link struct {
 	// Payload opens the side connections that carry files for this link.
 	Payload PayloadTransport
 
-	conn *tls.Conn
+	conn net.Conn
 	r    *bufio.Reader
 	wmu  sync.Mutex
 	done chan struct{}
 	once sync.Once
+
+	// Heartbeat state. A probe is answered by the peer's link layer, so it
+	// never reaches the packet handlers.
+	pingInterval  time.Duration
+	pongTimeout   time.Duration
+	heartbeatPeer bool
+	pong          chan struct{}
+	hmu           sync.Mutex
+	lastPing      time.Time
+	rtt           time.Duration
 }
 
 // Done is closed when the link is.
@@ -160,9 +181,37 @@ func (c Config) secure(tc *tls.Conn, expectID string) (*Link, error) {
 		return fail(fmt.Errorf("certificate is for %q, not %s", certs[0].Subject.CommonName, peer.DeviceID))
 	}
 	tc.SetDeadline(time.Time{})
-	l := &Link{Peer: peer, Cert: certs[0], conn: tc, r: r, done: make(chan struct{})}
+	ping, pong := c.PingInterval, c.PongTimeout
+	if ping == 0 {
+		ping = DefaultPingInterval
+	}
+	if pong <= 0 {
+		pong = DefaultPongTimeout
+	}
+	l := &Link{
+		Peer:          peer,
+		Cert:          certs[0],
+		conn:          tc,
+		r:             r,
+		done:          make(chan struct{}),
+		pingInterval:  ping,
+		pongTimeout:   pong,
+		heartbeatPeer: acceptsType(peer, protocol.TypeHeartbeat),
+		pong:          make(chan struct{}, 1),
+	}
 	l.Payload = directPayload{l}
+	l.startHeartbeat()
 	return l, nil
+}
+
+// acceptsType reports whether the identity says it handles a packet type.
+func acceptsType(id protocol.Identity, typ string) bool {
+	for _, t := range id.IncomingCapabilities {
+		if t == typ {
+			return true
+		}
+	}
+	return false
 }
 
 func (c Config) writeIdentity(conn net.Conn) error {
@@ -234,8 +283,23 @@ func (l *Link) SetWriteDeadline(t time.Time) error {
 // link stays usable.
 var ErrMalformed = errors.New("malformed packet")
 
-// Receive blocks until the next packet arrives.
+// Receive blocks until the next packet arrives. Heartbeat probes and answers
+// are handled here and never returned.
 func (l *Link) Receive() (protocol.Packet, error) {
+	for {
+		p, err := l.receive()
+		if err != nil {
+			return protocol.Packet{}, err
+		}
+		if p.Type == protocol.TypeHeartbeat {
+			l.handleHeartbeat(p)
+			continue
+		}
+		return p, nil
+	}
+}
+
+func (l *Link) receive() (protocol.Packet, error) {
 	var long []byte
 	for {
 		chunk, err := l.r.ReadSlice('\n')
@@ -258,6 +322,107 @@ func (l *Link) Receive() (protocol.Packet, error) {
 		}
 		return p, nil
 	}
+}
+
+// handleHeartbeat answers a probe or records the answer to ours.
+func (l *Link) handleHeartbeat(p protocol.Packet) {
+	var hb protocol.Heartbeat
+	if err := json.Unmarshal(p.Body, &hb); err != nil {
+		return
+	}
+	if hb.Reply {
+		select {
+		case l.pong <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if answer, err := protocol.New(protocol.TypeHeartbeat, protocol.Heartbeat{ID: hb.ID, Reply: true}); err == nil {
+		_ = l.send(answer, l.pongTimeout)
+	}
+}
+
+// startHeartbeat begins probing the peer. Probes only close the link when the
+// peer advertised that it answers them (or the write itself fails): a KDE
+// Connect device is silent by design and must not be dropped for it.
+func (l *Link) startHeartbeat() {
+	if l.pingInterval <= 0 {
+		return
+	}
+	go l.heartbeat()
+}
+
+func (l *Link) heartbeat() {
+	t := time.NewTicker(l.pingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-l.done:
+			return
+		case <-t.C:
+		}
+		if err := l.probe(); err != nil {
+			l.Close()
+			return
+		}
+	}
+}
+
+func (l *Link) probe() error {
+	// A stale answer from a previous probe must not count for this one.
+	select {
+	case <-l.pong:
+	default:
+	}
+	p, err := protocol.New(protocol.TypeHeartbeat, protocol.Heartbeat{ID: time.Now().UnixNano()})
+	if err != nil {
+		return err
+	}
+	l.hmu.Lock()
+	l.lastPing = time.Now()
+	l.hmu.Unlock()
+	if err := l.send(p, l.pongTimeout); err != nil {
+		return err
+	}
+	if !l.heartbeatPeer {
+		return nil
+	}
+	select {
+	case <-l.pong:
+		l.hmu.Lock()
+		l.rtt = time.Since(l.lastPing)
+		l.hmu.Unlock()
+		return nil
+	case <-time.After(l.pongTimeout):
+		return fmt.Errorf("peer did not answer a heartbeat within %s", l.pongTimeout)
+	case <-l.done:
+		return nil
+	}
+}
+
+// RTT is the round-trip time of the last answered heartbeat, or zero before
+// the first answer.
+func (l *Link) RTT() time.Duration {
+	l.hmu.Lock()
+	defer l.hmu.Unlock()
+	return l.rtt
+}
+
+// send writes a packet with a write deadline, so a dead peer cannot hold the
+// write mutex forever.
+func (l *Link) send(p protocol.Packet, timeout time.Duration) error {
+	wire, err := p.Encode()
+	if err != nil {
+		return err
+	}
+	l.wmu.Lock()
+	defer l.wmu.Unlock()
+	if timeout > 0 {
+		_ = l.conn.SetWriteDeadline(time.Now().Add(timeout))
+		defer l.conn.SetWriteDeadline(time.Time{})
+	}
+	_, err = l.conn.Write(wire)
+	return err
 }
 
 // RemoteIP returns the address the link is connected to: the peer itself, or

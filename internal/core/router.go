@@ -13,9 +13,11 @@ type packetHandler func(l *link.Link, p protocol.Packet)
 // no handler, with the reason. Keeping them apart from unknown types makes
 // the routing table complete: every capability is either routed or ignored.
 var ignoredPackets = map[string]string{
-	protocol.TypePeer:     "marks a perekat device; never sent",
-	protocol.TypeScroll:   "marks fine wheel support; never sent",
-	protocol.TypeIdentity: "exchanged by the link handshake before packets are read",
+	protocol.TypePeer:      "marks a perekat device; never sent",
+	protocol.TypeScroll:    "marks fine wheel support; never sent",
+	protocol.TypeIdentity:  "exchanged by the link handshake before packets are read",
+	protocol.TypeHeartbeat: "answered by the link layer before packets are dispatched",
+	protocol.TypeStream:    "carried to the stream mux when both sides support it",
 }
 
 // packetRoutes is the dispatch table of readLoop. Pairing is handled before

@@ -58,6 +58,11 @@ const (
 	TypeScroll = "perekat.input.scroll"
 	// TypeShares lists the network folders a device offers.
 	TypeShares = "perekat.shares"
+	// TypeHeartbeat is a liveness probe between perekat devices. The link
+	// layer answers it and never hands it to the packet handlers.
+	TypeHeartbeat = "perekat.heartbeat"
+	// TypeStream carries one frame of the multiplexed stream layer.
+	TypeStream = "perekat.stream"
 )
 
 // Capabilities are the packet types perekat both sends and accepts. Other
@@ -85,6 +90,8 @@ var Capabilities = []string{
 	TypePing,
 	TypeRing,
 	TypeBattery,
+	TypeHeartbeat,
+	TypeStream,
 }
 
 // Packet is a single newline-terminated JSON message. A packet may announce a
@@ -118,6 +125,13 @@ type Identity struct {
 type Pair struct {
 	Pair      bool  `json:"pair"`
 	Timestamp int64 `json:"timestamp,omitempty"`
+}
+
+// Heartbeat is the body of a perekat.heartbeat probe. A probe has Reply unset;
+// the answer carries the same ID with Reply set.
+type Heartbeat struct {
+	ID    int64 `json:"id"`
+	Reply bool  `json:"reply,omitempty"`
 }
 
 // New builds a packet of the given type with body marshalled to JSON.

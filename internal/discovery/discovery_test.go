@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -471,5 +472,72 @@ func TestAnnounceLoopRefreshAndCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("announceLoop did not stop after cancel")
+	}
+}
+
+func TestAnnounceDedup(t *testing.T) {
+	s := New(testIdentity(testIDa), discardLogger())
+	now := time.Now()
+
+	if !s.allow(testIDb, now) {
+		t.Fatal("first announcement in a window should pass")
+	}
+	if s.allow(testIDb, now.Add(s.window/2)) {
+		t.Fatal("a repeat inside the window should be dropped")
+	}
+	if !s.allow(testIDa, now.Add(s.window/2)) {
+		t.Fatal("another device is a different key and should pass")
+	}
+	if !s.allow(testIDb, now.Add(s.window)) {
+		t.Fatal("an announcement after the window should pass")
+	}
+}
+
+func TestAnnounceDedupPrunes(t *testing.T) {
+	s := New(testIdentity(testIDa), discardLogger())
+	now := time.Now()
+	for i := range 100 {
+		s.allow(fmt.Sprintf("device-%d", i), now)
+	}
+	s.allow("late", now.Add(2*s.window))
+	s.seenMu.Lock()
+	n := len(s.seen)
+	s.seenMu.Unlock()
+	if n > 2 {
+		t.Errorf("seen map kept %d entries, want only the fresh ones", n)
+	}
+}
+
+func TestLocalNetsKeepsLastGoodOnInterfaceError(t *testing.T) {
+	netsMu.Lock()
+	prevNets, prevOK := hostNets, hostNetsOK
+	hostNets, hostNetsOK = nil, false
+	netsMu.Unlock()
+	t.Cleanup(func() {
+		netsMu.Lock()
+		hostNets, hostNetsOK = prevNets, prevOK
+		netsMu.Unlock()
+	})
+
+	prev := listInterfaces
+	t.Cleanup(func() { listInterfaces = prev })
+	fail := false
+	listInterfaces = func() ([]net.Interface, error) {
+		if fail {
+			return nil, errors.New("network stack unavailable")
+		}
+		return net.Interfaces()
+	}
+
+	good := localNets()
+	fail = true
+	after := localNets()
+	if len(good) != len(after) {
+		t.Fatalf("after a transient failure got %d networks, want the last %d", len(after), len(good))
+	}
+	for i := range good {
+		if !good[i].IP.Equal(after[i].IP) {
+			t.Errorf("network %d = %v, want %v", i, after[i].IP, good[i].IP)
+		}
 	}
 }
