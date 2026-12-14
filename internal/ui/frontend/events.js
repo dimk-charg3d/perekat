@@ -85,4 +85,6 @@ const perekatEvents = (() => {
   };
 })();
 
-perekatEvents.start();
+// Start after every script: a message may arrive at once, and it calls into
+// the shell and the pages.
+window.addEventListener("load", () => perekatEvents.start());

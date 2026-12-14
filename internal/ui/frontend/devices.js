@@ -19,6 +19,8 @@ function renderSidebar() {
   $("nav-files").classList.toggle("active", view.kind === "files");
   $("nav-settings").replaceChildren(h("span", { class: "nav-icon", icon: "settings" }), h("span", { class: "nav-text" }, t("settings")));
   $("nav-settings").classList.toggle("active", view.kind === "settings");
+  $("nav-agents").replaceChildren(h("span", { class: "nav-icon", icon: "agent" }), h("span", { class: "nav-text" }, t("agents")));
+  $("nav-agents").classList.toggle("active", view.kind === "agents");
 
   const devices = state ? state.devices : [];
   $("no-devices").hidden = devices.length > 0;

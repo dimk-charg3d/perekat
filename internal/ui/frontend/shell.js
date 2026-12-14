@@ -63,6 +63,7 @@ const icons = {
   lock: icon('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   blank: icon(""),
   palette: icon('<path d="M12 3a9 9 0 1 0 0 18c1.2 0 2-.9 2-2 0-1.5 1-2 2.2-2H18a3 3 0 0 0 3-3c0-6-4-11-9-11z"/><circle cx="8" cy="11" r="1"/><circle cx="12" cy="8" r="1"/><circle cx="16" cy="11" r="1"/>'),
+  agent: icon('<path d="M12 3l7 4v10l-7 4-7-4V7z"/><circle cx="12" cy="12" r="3"/>'),
 };
 
 // h builds an element. Names and other texts that come from the network only
@@ -208,6 +209,10 @@ async function show(next) {
     const d = state.devices.find((x) => x.id === view.id);
     if (!d || !d.connected) return show({ kind: "device", id: view.id });
     $("view").replaceChildren(renderPad(d));
+  } else if (view.kind === "agents") {
+    $("view").replaceChildren(await renderAgents());
+    agentLoadApprovals();
+    agentLoadAudit();
   } else if (view.kind === "settings") {
     try {
       $("view").replaceChildren(await renderSettings());
@@ -280,6 +285,7 @@ $("nav-files").addEventListener("click", () => show({ kind: "files", id: SELF, p
 $("nav-clip").addEventListener("click", () => show({ kind: "clipboard" }));
 $("nav-relay").addEventListener("click", () => show({ kind: "relay" }));
 $("nav-settings").addEventListener("click", () => show({ kind: "settings" }));
+$("nav-agents").addEventListener("click", () => show({ kind: "agents" }));
 
 // The start waits for every script: the first await would otherwise resume
 // before the pages that the router calls have been loaded.

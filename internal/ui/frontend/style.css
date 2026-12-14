@@ -846,3 +846,42 @@ label > select { height: 40px; padding: 0 10px; background: var(--bg); border: 1
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Agents: connection, policy, approvals and audit, all in calm cards. */
+.agents .body { display: flex; flex-direction: column; gap: var(--sp-3); }
+.agent-card { margin-bottom: 0; }
+.agent-field { display: flex; flex-direction: column; gap: 6px; font-weight: 500; }
+.agent-field select { height: 38px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--text); font: inherit; }
+.agent-config { margin: 0; max-height: 220px; overflow: auto; white-space: pre; user-select: text; cursor: text; }
+.agent-row { flex-wrap: wrap; }
+.agent-token-line { flex-wrap: wrap; }
+.agent-token { flex: none; }
+.agent-approval {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.agent-approval-text { flex: 1; min-width: 180px; }
+.agent-approval-title { font-weight: 600; overflow-wrap: anywhere; }
+.agent-approval-actions { flex-wrap: wrap; }
+.agent-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.agent-table th { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; font-weight: 600; color: var(--muted); }
+.agent-table td { max-width: 220px; padding: 6px 8px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-table tr:last-child td { border-bottom: 0; }
+.agent-decision { padding: 1px 8px; border-radius: var(--radius-pill); background: var(--line); font-size: var(--text-xs); }
+.agent-decision.allow { color: var(--ok); }
+.agent-decision.ask { color: var(--warn); }
+.agent-decision.deny { color: var(--danger); }
+.agent-task { display: flex; align-items: center; gap: var(--sp-2); padding: 6px 0; }
+.agent-task-name { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-task-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.agent-task-bar i { display: block; height: 100%; background: var(--accent); transition: width var(--dur-2) var(--ease); }
+
+@media (max-width: 900px) {
+  .agent-table th:nth-child(3), .agent-table td:nth-child(3) { display: none; }
+}
