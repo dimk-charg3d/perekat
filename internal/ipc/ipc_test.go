@@ -3,6 +3,7 @@ package ipc
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -116,6 +118,38 @@ func TestRoutesUnique(t *testing.T) {
 		if r.Handler == nil {
 			t.Errorf("route %s has no handler", key)
 		}
+	}
+}
+
+var updateGolden = flag.Bool("update", false, "update golden files")
+
+// TestRouteSnapshot freezes the daemon's route table. Any added, removed or
+// renamed route must be an explicit, reviewed change: run with -update and
+// commit the diff of testdata/routes.golden.
+func TestRouteSnapshot(t *testing.T) {
+	c := newTestCore(t)
+	var lines []string
+	for _, r := range routes(c) {
+		lines = append(lines, r.Method+" "+r.Pattern)
+	}
+	sort.Strings(lines)
+	got := strings.Join(lines, "\n") + "\n"
+
+	path := filepath.Join("testdata", "routes.golden")
+	if *updateGolden {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden file (run with -update to create it): %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("route table changed; if intended, run `go test ./internal/ipc -run TestRouteSnapshot -update` and review the diff\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}
 }
 
