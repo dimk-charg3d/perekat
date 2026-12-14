@@ -26,13 +26,21 @@ type Bus struct {
 	named map[string]map[uint64]*subscription
 	// typed holds subscriptions that filter events by their concrete type.
 	typed map[uint64]*subscription
+	// subs holds channel subscriptions created by SubscribeTopics.
+	subs map[uint64]*topicSub
+
+	// dmu guards dropped, the per-topic drop counters.
+	dmu     sync.Mutex
+	dropped map[Topic]*dropCounter
 }
 
 // New returns an empty bus.
 func New() *Bus {
 	return &Bus{
-		named: make(map[string]map[uint64]*subscription),
-		typed: make(map[uint64]*subscription),
+		named:   make(map[string]map[uint64]*subscription),
+		typed:   make(map[uint64]*subscription),
+		subs:    make(map[uint64]*topicSub),
+		dropped: make(map[Topic]*dropCounter),
 	}
 }
 
