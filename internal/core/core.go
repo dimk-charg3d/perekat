@@ -24,6 +24,7 @@ import (
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/stream"
 	"github.com/charg3d/perekat/internal/trust"
 )
 
@@ -60,6 +61,14 @@ type device struct {
 	office   bool     // the device can convert documents for previews
 	pointer  bool     // the device can follow its pointer, for a shared mouse
 	caps     PeerCaps // negotiated features and limits of the current link
+
+	// mux is the multiplexed stream layer, when both sides support it.
+	mux *stream.Mux
+	// connectedAt, reconnects, everLinked and lastError feed LinkHealth.
+	connectedAt time.Time
+	reconnects  int
+	everLinked  bool
+	lastError   string
 }
 
 // DeviceInfo is the externally visible state of one device.
@@ -98,6 +107,8 @@ type DeviceInfo struct {
 	Shares []Share `json:"shares,omitempty"`
 	// CanConvert is set when the device can convert documents for previews.
 	CanConvert bool `json:"canConvert,omitempty"`
+	// Health is live telemetry of the link: transport, RTT, uptime and more.
+	Health *LinkHealth `json:"health,omitempty"`
 }
 
 // remote is an active remote-control session: the local mouse is captured and
@@ -311,6 +322,12 @@ func (c *Core) attach(l *link.Link) {
 		return
 	}
 	d.link, d.identity, d.addr = l, l.Peer, l.RemoteIP()
+	if d.everLinked {
+		d.reconnects++
+	}
+	d.everLinked = true
+	d.connectedAt = time.Now()
+	d.lastError = ""
 	c.backoffFor(c.dialBackoff, id).ok()
 	c.backoffFor(c.relayBackoff, id).ok()
 	// Capabilities are negotiated again on every link. A perekat peer that
@@ -530,7 +547,7 @@ func (c *Core) Devices() []DeviceInfo {
 	}
 	for _, e := range c.trust.List() {
 		if !seen[e.ID] {
-			out = append(out, DeviceInfo{ID: e.ID, Name: e.Name, Type: e.Type, Paired: true})
+			out = append(out, DeviceInfo{ID: e.ID, Name: e.Name, Type: e.Type, Paired: true, Health: offlineHealth(c.devices[e.ID])})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name+out[i].ID < out[j].Name+out[j].ID })
@@ -558,6 +575,7 @@ func (c *Core) info(id string, d *device) DeviceInfo {
 		Battery:    d.battery,
 		Shares:     d.shares,
 		CanConvert: d.office,
+		Health:     health(d),
 	}
 	switch d.state {
 	case pairRequested:
