@@ -49,6 +49,9 @@ Usage:
 For AI agents:
   perekat mcp               serve this device's network as MCP tools over stdio
   perekat mcp doctor        check that the daemon is reachable for MCP
+  perekat mcp config <client>   print the MCP client configuration (claude-desktop,
+                            claude-code, opencode, cursor, zed, vscode, windsurf,
+                            jetbrains, codex)
 
 Remote access, for devices that are not on the same network:
   perekat relay                         show the status and the code other devices join with
@@ -95,7 +98,7 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return c.Ping(args[0]) })
 	case cmd == "ring" && len(args) == 1:
 		err = withClient(func(c *ipc.Client) error { return c.Ring(args[0]) })
-	case cmd == "mcp" && (len(args) == 0 || (len(args) == 1 && args[0] == "doctor")):
+	case cmd == "mcp" && (len(args) == 0 || (len(args) == 1 && args[0] == "doctor") || (len(args) == 2 && args[0] == "config")):
 		err = mcpCommand(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
@@ -163,6 +166,19 @@ func devices() error {
 // the daemon connection with "doctor". During an MCP session standard output
 // carries only JSON-RPC messages.
 func mcpCommand(args []string) error {
+	// Printing a client configuration needs no daemon.
+	if len(args) == 2 {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		snippet, err := mcp.SnippetFor(args[1], exe)
+		if err != nil {
+			return err
+		}
+		fmt.Print(snippet)
+		return nil
+	}
 	client, err := ipc.NewClient()
 	if err != nil {
 		return err

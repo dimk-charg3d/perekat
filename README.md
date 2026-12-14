@@ -75,6 +75,7 @@ perekat remote <устройство>    мышь этого компьютер�
 perekat relay                  состояние удалённого доступа и код
 perekat mcp                    отдать сеть устройств AI-агентам по MCP (stdio)
 perekat mcp doctor             проверить, что демон доступен для MCP
+perekat mcp config <клиент>    готовый конфиг клиента (opencode, zed, codex, ...)
 perekat version
 perekat-gui -open <путь>       открыть файл или папку в проводнике
 perekat-gui -hidden            запуститься без окна, в трее
