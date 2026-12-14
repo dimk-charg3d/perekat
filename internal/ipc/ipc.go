@@ -38,10 +38,36 @@ func SocketPath() (string, error) {
 	return filepath.Join(dir, "perekat.sock"), nil
 }
 
+// maxSocketPath is the usable length of a unix socket path. The kernel
+// stores it in a fixed field (108 bytes including the terminator on Linux,
+// less on some systems), so a longer path fails with a cryptic error.
+const maxSocketPath = 100
+
+// checkSocketPath rejects a path the kernel cannot bind.
+func checkSocketPath(path string) error {
+	if len(path) > maxSocketPath {
+		return fmt.Errorf("the socket path is too long (%d bytes, at most %d): %s", len(path), maxSocketPath, path)
+	}
+	return nil
+}
+
+// removeSocket unlinks the socket only if it is still the one this daemon
+// created, so a shutting-down daemon does not remove its successor's socket.
+func removeSocket(path string, created os.FileInfo) {
+	now, err := os.Lstat(path)
+	if err != nil || !os.SameFile(created, now) {
+		return
+	}
+	os.Remove(path)
+}
+
 // Serve exposes c on the local socket until ctx is cancelled.
 func Serve(ctx context.Context, c *core.Core) error {
 	path, err := SocketPath()
 	if err != nil {
+		return err
+	}
+	if err := checkSocketPath(path); err != nil {
 		return err
 	}
 	if conn, err := net.DialTimeout("unix", path, time.Second); err == nil {
@@ -53,7 +79,12 @@ func Serve(ctx context.Context, c *core.Core) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(path)
+	created, err := os.Lstat(path)
+	if err != nil {
+		ln.Close()
+		return err
+	}
+	defer removeSocket(path, created)
 	if err := os.Chmod(path, 0o600); err != nil {
 		ln.Close()
 		return err
