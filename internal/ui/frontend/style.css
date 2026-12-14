@@ -553,7 +553,7 @@ input.cmd-name { flex: 0 0 30%; }
 .fm-pane.selecting .fm-tile .fm-mark { position: absolute; top: 6px; left: 6px; }
 
 .fm-status { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 4px 8px 4px 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
-.fm-status-text { white-space: nowrap; }
+.fm-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fm-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .button.small { height: 30px; padding: 0 12px; font-size: 13px; }
 .fm-job { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -707,7 +707,18 @@ label > select { height: 40px; padding: 0 10px; background: var(--bg); border: 1
 .pad-key-icon { display: grid; place-items: center; }
 .pad-key-icon svg { width: 20px; height: 20px; }
 
-@media (max-width: 720px) {
+/* Mid width: two columns still fit, but the file manager needs the room, so
+   the places fold away and the toolbar wraps before it overflows. Up to 1024
+   is the tablet range from the audit; past it the desktop layout is roomy. */
+@media (min-width: 901px) and (max-width: 1024px) {
+  .fm-places { display: none; }
+  .fm-bar { flex-wrap: wrap; row-gap: 6px; }
+  .fm-crumbs { order: 10; flex-basis: 100%; margin: 0; }
+}
+
+/* Narrow: one column, the device list and a page are separate screens. The
+   desktop window cannot be narrower than 760px, so this must start above it. */
+@media (max-width: 900px) {
   #app { grid-template-columns: 1fr; }
   aside { border-right: 0; padding: 20px 14px 14px; }
   body.detail aside { display: none; }

@@ -80,8 +80,16 @@ let state = null;
 let snapshot = "";
 // On a narrow screen the list of devices and the page of one are two
 // screens rather than two columns; "home" is the list.
-const narrow = window.matchMedia("(max-width: 720px)");
+const narrow = window.matchMedia("(max-width: 900px)");
 let view = narrow.matches ? { kind: "home" } : { kind: "device", id: null };
+// Crossing the breakpoint swaps which screen is shown, not only its styles,
+// so re-apply the current view instead of waiting for the next refresh.
+narrow.addEventListener("change", () => {
+  document.body.classList.toggle("detail", view.kind !== "home");
+  if (view.kind === "files") {
+    if (fm.tabs.length) layout();
+  } else if (state) render();
+});
 let failures = 0;
 // build is the version of perekat, shown under the name of this device.
 let build = "";

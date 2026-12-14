@@ -2,6 +2,9 @@ package ui
 
 import (
 	"io/fs"
+	"regexp"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -41,4 +44,90 @@ func TestAssets(t *testing.T) {
 	if _, err := fs.Stat(assets, "style.css"); err != nil {
 		t.Fatalf("style.css: %v", err)
 	}
+}
+
+// TestIndexAssetsExist guards the hand-written script and stylesheet list in
+// index.html: a renamed or removed file must break the build, not the window.
+func TestIndexAssetsExist(t *testing.T) {
+	assets := Assets()
+	index, err := fs.ReadFile(assets, "index.html")
+	if err != nil {
+		t.Fatalf("index.html: %v", err)
+	}
+
+	ref := regexp.MustCompile(`<(?:script[^>]*\bsrc|link[^>]*\bhref)="([^"]+)"`)
+	seen := 0
+	for _, m := range ref.FindAllStringSubmatch(string(index), -1) {
+		name := m[1]
+		if strings.Contains(name, "://") || strings.HasPrefix(name, "//") {
+			continue // external, not an embedded asset
+		}
+		seen++
+		if _, err := fs.Stat(assets, name); err != nil {
+			t.Errorf("index.html references %q, but it is not in Assets(): %v", name, err)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("index.html references no local assets; the parser or the page changed")
+	}
+}
+
+// TestI18nKeySetsMatch guards translations: a key added to one language only
+// would silently fall back to Russian (or to the raw key) in the other.
+func TestI18nKeySetsMatch(t *testing.T) {
+	assets := Assets()
+	src, err := fs.ReadFile(assets, "i18n.js")
+	if err != nil {
+		t.Fatalf("i18n.js: %v", err)
+	}
+
+	ru := languageKeys(string(src), "ru")
+	en := languageKeys(string(src), "en")
+	if len(ru) == 0 || len(en) == 0 {
+		t.Fatalf("parsed no keys (ru=%d, en=%d); the i18n.js layout changed", len(ru), len(en))
+	}
+
+	for _, key := range missing(ru, en) {
+		t.Errorf("key %q exists in ru but not in en", key)
+	}
+	for _, key := range missing(en, ru) {
+		t.Errorf("key %q exists in en but not in ru", key)
+	}
+}
+
+// languageKeys collects the keys of one top-level language object in i18n.js.
+// Keys sit at four spaces of indentation and each value is a single-line
+// string, so the object ends at the first line indented by two spaces that is
+// not part of a key.
+func languageKeys(src, lang string) map[string]bool {
+	start := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(lang) + `:\s*\{\s*$`)
+	key := regexp.MustCompile(`^    ([A-Za-z][A-Za-z0-9_]*):`)
+	keys := map[string]bool{}
+	inside := false
+	for _, line := range strings.Split(src, "\n") {
+		if !inside {
+			if start.MatchString(line) {
+				inside = true
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "  }") && !strings.HasPrefix(line, "    ") {
+			break
+		}
+		if m := key.FindStringSubmatch(line); m != nil {
+			keys[m[1]] = true
+		}
+	}
+	return keys
+}
+
+func missing(a, b map[string]bool) []string {
+	var out []string
+	for key := range a {
+		if !b[key] {
+			out = append(out, key)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

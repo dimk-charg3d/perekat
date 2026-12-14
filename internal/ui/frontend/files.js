@@ -9,6 +9,11 @@
 
 const SELF = "self";
 const coarse = window.matchMedia("(pointer: coarse)");
+// A touch pointer can appear or disappear when a tablet is rotated or a
+// mouse is plugged in; the rows are drawn for the current kind, so redraw.
+coarse.addEventListener("change", () => {
+  if (fm.tabs.length) layout();
+});
 
 const fm = {
   tabs: [],
