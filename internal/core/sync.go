@@ -203,12 +203,21 @@ func (c *Core) handleKVM(l *link.Link, p protocol.Packet) {
 			return
 		}
 		s := c.peerSync(id)
-		s.InputOn, s.Main, s.Side = k.On, k.Main, k.Side
-		c.setPeerSync(id, s)
 		if !k.On {
+			// A device may always withdraw its mouse and keyboard.
+			s.InputOn = false
+			c.setPeerSync(id, s)
 			c.leaveRemote(id)
 			c.endGuest(id)
+			return
 		}
+		// Turning input on is a local decision: a peer cannot grant
+		// itself this machine's keyboard and mouse.
+		if !s.InputOn {
+			return
+		}
+		s.Main, s.Side = k.Main, k.Side
+		c.setPeerSync(id, s)
 	case "enter":
 		s := c.peerSync(id)
 		if s.InputOn && s.Main == id {
@@ -359,6 +368,18 @@ func (c *Core) inputPeer() (id, side string) {
 		}
 	}
 	return "", ""
+}
+
+// acceptsInput reports whether a device may drive this machine's keyboard and
+// mouse: the user allowed input sharing with it, or it is the main device of
+// a KVM session that this machine joined as a guest.
+func (c *Core) acceptsInput(id string) bool {
+	if c.peerSync(id).InputOn {
+		return true
+	}
+	c.kvm.Lock()
+	defer c.kvm.Unlock()
+	return c.kvm.guest == id
 }
 
 // leaveRemote gives the mouse and keyboard back to this machine if a device

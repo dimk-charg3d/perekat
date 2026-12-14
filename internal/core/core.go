@@ -570,6 +570,9 @@ func (c *Core) handleInput(l *link.Link, p protocol.Packet) {
 	if err := json.Unmarshal(p.Body, &e); err != nil {
 		return
 	}
+	if !c.acceptsInput(l.Peer.DeviceID) {
+		return
+	}
 	c.injectMu.Lock()
 	defer c.injectMu.Unlock()
 	if !c.ensureInjector() || (e.IsMotion() && time.Now().Before(c.injectorReady)) {
