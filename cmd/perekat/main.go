@@ -22,6 +22,7 @@ import (
 	"github.com/charg3d/perekat/internal/deploy"
 	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/ipc"
+	"github.com/charg3d/perekat/internal/mcp"
 	"github.com/charg3d/perekat/internal/phone"
 	"github.com/charg3d/perekat/internal/ui"
 	"github.com/charg3d/perekat/internal/version"
@@ -44,6 +45,10 @@ Usage:
   perekat ping <device>     show a notification on a device
   perekat ring <device>     make a device play a sound
   perekat version           show the version
+
+For AI agents:
+  perekat mcp               serve this device's network as MCP tools over stdio
+  perekat mcp doctor        check that the daemon is reachable for MCP
 
 Remote access, for devices that are not on the same network:
   perekat relay                         show the status and the code other devices join with
@@ -90,6 +95,8 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return c.Ping(args[0]) })
 	case cmd == "ring" && len(args) == 1:
 		err = withClient(func(c *ipc.Client) error { return c.Ring(args[0]) })
+	case cmd == "mcp" && (len(args) == 0 || (len(args) == 1 && args[0] == "doctor")):
+		err = mcpCommand(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -150,6 +157,27 @@ func devices() error {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", d.Name, d.Type, d.Addr, status(d), d.ID)
 	}
 	return w.Flush()
+}
+
+// mcpCommand serves the device network as MCP tools over stdio, or checks
+// the daemon connection with "doctor". During an MCP session standard output
+// carries only JSON-RPC messages.
+func mcpCommand(args []string) error {
+	client, err := ipc.NewClient()
+	if err != nil {
+		return err
+	}
+	if len(args) == 1 {
+		path, _ := ipc.SocketPath()
+		fmt.Println("socket:", path)
+		list, err := client.Devices()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("daemon: reachable, %d device(s)\n", len(list))
+		return nil
+	}
+	return mcp.New(mcp.NewClient(client)).Run(context.Background())
 }
 
 func status(d core.DeviceInfo) string {
