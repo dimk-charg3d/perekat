@@ -2,6 +2,9 @@ package ui
 
 import (
 	"io/fs"
+	"os"
+	"os/exec"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -69,6 +72,72 @@ func TestIndexAssetsExist(t *testing.T) {
 	}
 	if seen == 0 {
 		t.Fatal("index.html references no local assets; the parser or the page changed")
+	}
+}
+
+// TestScriptsListed guards the reverse direction of TestIndexAssetsExist: a
+// script that was added to frontend/ but never to index.html would silently do
+// nothing. Vendor files are loaded at runtime by the viewers, not by the page.
+func TestScriptsListed(t *testing.T) {
+	assets := Assets()
+	index, err := fs.ReadFile(assets, "index.html")
+	if err != nil {
+		t.Fatalf("index.html: %v", err)
+	}
+	src := regexp.MustCompile(`<script[^>]*\bsrc="([^"]+)"`)
+
+	listed := map[string]bool{}
+	for _, m := range src.FindAllStringSubmatch(string(index), -1) {
+		listed[m[1]] = true
+	}
+	err = fs.WalkDir(assets, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(name, ".js") || strings.HasPrefix(name, "vendor/") {
+			return nil
+		}
+		if !listed[name] {
+			t.Errorf("%s is embedded but not loaded by index.html", name)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestScriptsParse runs node --check over every embedded script when node is
+// available: a syntax error must break the build, not the window.
+func TestScriptsParse(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	assets := Assets()
+	dir := t.TempDir()
+	err = fs.WalkDir(assets, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(name, ".js") {
+			return nil
+		}
+		body, err := fs.ReadFile(assets, name)
+		if err != nil {
+			return err
+		}
+		file := path.Join(dir, strings.ReplaceAll(name, "/", "_"))
+		if err := os.WriteFile(file, body, 0o600); err != nil {
+			return err
+		}
+		if out, err := exec.Command(node, "--check", file).CombinedOutput(); err != nil {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
