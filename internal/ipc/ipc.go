@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/deploy"
 	"github.com/charg3d/perekat/internal/identity"
@@ -62,7 +63,7 @@ func removeSocket(path string, created os.FileInfo) {
 }
 
 // Serve exposes c on the local socket until ctx is cancelled.
-func Serve(ctx context.Context, c *core.Core) error {
+func Serve(ctx context.Context, c *core.Core, opts ...Option) error {
 	path, err := SocketPath()
 	if err != nil {
 		return err
@@ -90,7 +91,7 @@ func Serve(ctx context.Context, c *core.Core) error {
 		return err
 	}
 
-	srv := &http.Server{Handler: Handler(c)}
+	srv := &http.Server{Handler: Handler(c, opts...)}
 	go func() {
 		<-ctx.Done()
 		srv.Close()
@@ -102,12 +103,33 @@ func Serve(ctx context.Context, c *core.Core) error {
 }
 
 // Handler returns the daemon's local API.
-func Handler(c *core.Core) http.Handler {
-	return newServer(c).Handler()
+func Handler(c *core.Core, opts ...Option) http.Handler {
+	return newServer(c, opts...).Handler()
+}
+
+// Option adjusts what the local API serves besides the built-in routes.
+type Option func(*options)
+
+type options struct {
+	agent *agentpolicy.Broker
+}
+
+// WithAgent adds the agent approval and audit routes, backed by b. Without it
+// the routes exist but answer with a deny-everything broker, so the route
+// table does not depend on the caller.
+func WithAgent(b *agentpolicy.Broker) Option {
+	return func(o *options) { o.agent = b }
 }
 
 // newServer registers the built-in routes in a Server.
-func newServer(c *core.Core) *Server {
+func newServer(c *core.Core, opts ...Option) *Server {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.agent == nil {
+		o.agent = agentpolicy.New(agentpolicy.Config{Profile: agentpolicy.ProfileReadOnly})
+	}
 	s := New()
 	for _, group := range [][]route{
 		registerDeviceRoutes(c),
@@ -116,6 +138,7 @@ func newServer(c *core.Core) *Server {
 		registerSettingsRoutes(c),
 		registerRelayRoutes(c),
 		registerTransferRoutes(c),
+		registerAgentRoutes(o.agent),
 	} {
 		for _, r := range group {
 			s.Handle(r.Method, r.Pattern, r.Handler)

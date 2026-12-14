@@ -100,7 +100,7 @@ func contained(root, p string) bool {
 // Open resolves path and opens it without following a symlink in the last
 // component, where the platform can. roots bounds the path exactly as Resolve
 // does.
-func Open(roots []string, path string, flag int, perm os.FileMode) (*os.File, error) {
+func OpenPath(roots []string, path string, flag int, perm os.FileMode) (*os.File, error) {
 	resolved, err := Resolve(roots, path)
 	if err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func Open(roots []string, path string, flag int, perm os.FileMode) (*os.File, er
 	return openNoFollow(resolved, flag, perm)
 }
 
-// Create makes a new file with O_EXCL|O_NOFOLLOW inside a root.
-func Create(roots []string, path string, perm os.FileMode) (*os.File, error) {
-	return Open(roots, path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+// CreatePath makes a new file with O_EXCL|O_NOFOLLOW inside a root.
+func CreatePath(roots []string, path string, perm os.FileMode) (*os.File, error) {
+	return OpenPath(roots, path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 }

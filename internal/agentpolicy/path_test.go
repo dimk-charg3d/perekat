@@ -120,7 +120,7 @@ func TestOpenRefusesSymlinkInLastComponent(t *testing.T) {
 	if _, err := openNoFollow(filepath.Join(root, "link.txt"), os.O_RDONLY, 0); err == nil {
 		t.Fatal("opening a symlink as the last component succeeded")
 	}
-	f, err := Open([]string{root}, filepath.Join(root, "real.txt"), os.O_RDONLY, 0)
+	f, err := OpenPath([]string{root}, filepath.Join(root, "real.txt"), os.O_RDONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,8 @@
 DELETE /clipboard
+GET /agent/approvals
+GET /agent/approvals/{id}
+GET /agent/audit
+GET /agent/policy
 GET /clipboard
 GET /commands
 GET /commands-path
@@ -14,6 +18,9 @@ GET /sync
 GET /transfers
 GET /ui
 GET /version
+POST /agent/approvals
+POST /agent/approvals/{id}/decide
+POST /clipboard
 POST /clipboard/pin
 POST /clipboard/use
 POST /fs
@@ -23,6 +30,7 @@ POST /fs/preview
 POST /fs/upload
 POST /input
 POST /lock
+POST /notify
 POST /pair
 POST /ping
 POST /refresh

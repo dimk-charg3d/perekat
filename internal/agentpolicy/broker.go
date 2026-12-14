@@ -122,38 +122,51 @@ func (b *Broker) Roots() []string {
 	return slices.Clone(b.roots)
 }
 
+// Result is the outcome of an authorization. Approval is set when a person
+// was asked.
+type Result struct {
+	Decision Decision  `json:"decision"`
+	Approval *Approval `json:"approval,omitempty"`
+}
+
 // Authorize decides one request. For an action that needs a person it blocks
 // until the approval is decided, the request times out or ctx ends; a timeout
 // is a deny.
 func (b *Broker) Authorize(ctx context.Context, req Request) (Decision, error) {
-	start := b.now()
-	decision, err := b.decide(ctx, req)
-	b.record(req, decision, start, err)
-	return decision, err
+	res, err := b.AuthorizeResult(ctx, req)
+	return res.Decision, err
 }
 
-func (b *Broker) decide(ctx context.Context, req Request) (Decision, error) {
+// AuthorizeResult is Authorize with the approval that was asked, if any.
+func (b *Broker) AuthorizeResult(ctx context.Context, req Request) (Result, error) {
+	start := b.now()
+	res, err := b.decide(ctx, req)
+	b.record(req, res.Decision, start, err)
+	return res, err
+}
+
+func (b *Broker) decide(ctx context.Context, req Request) (Result, error) {
 	base := b.base(req)
 	if base == Deny {
-		return Deny, nil
+		return Result{Decision: Deny}, nil
 	}
 	if req.Path != "" {
 		if _, err := Resolve(b.Roots(), req.Path); err != nil {
-			return Deny, nil
+			return Result{Decision: Deny}, nil
 		}
 	}
 	if base == Allow {
-		return Allow, nil
+		return Result{Decision: Allow}, nil
 	}
 	if b.granted(req) {
-		return Allow, nil
+		return Result{Decision: Allow}, nil
 	}
 
 	a, err := b.Request(ctx, req)
 	if err != nil {
-		return Deny, err
+		return Result{Decision: Deny, Approval: &a}, err
 	}
-	return a.Decision, nil
+	return Result{Decision: a.Decision, Approval: &a}, nil
 }
 
 // base is the profile-only decision, before paths and grants.
@@ -337,6 +350,14 @@ func (b *Broker) ClearGrants() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	clear(b.grants)
+}
+
+// AuditEntries reads the audit log from offset, at most limit lines.
+func (b *Broker) AuditEntries(offset, limit int) ([]AuditEntry, error) {
+	if b.audit == nil {
+		return []AuditEntry{}, nil
+	}
+	return b.audit.Read(offset, limit)
 }
 
 // record writes the audit line.

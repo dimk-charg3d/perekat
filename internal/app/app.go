@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/identity"
@@ -82,6 +83,15 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	}
 	log.Info("starting", "id", self.ID, "name", self.Name, "port", port)
 
+	broker, err := agentpolicy.Open(dir, c.Events(), func(id string) bool {
+		_, ok := store.Get(id)
+		return ok
+	})
+	if err != nil {
+		return fail(err)
+	}
+	defer broker.Close()
+
 	var restarting atomic.Bool
 	c.OnRestart = func() {
 		restarting.Store(true)
@@ -99,7 +109,7 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 
 	services := []func() error{
 		func() error { return c.Serve(ctx, ln) },
-		func() error { return ipc.Serve(ctx, c) },
+		func() error { return ipc.Serve(ctx, c, ipc.WithAgent(broker)) },
 	}
 	// PEREKAT_NO_LAN turns local discovery off, leaving only the relay
 	// server. It exists to exercise the relay on a single network.
