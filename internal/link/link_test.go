@@ -450,6 +450,35 @@ func readerLink(r io.Reader) *Link {
 	return &Link{r: bufio.NewReaderSize(r, readBufferSize)}
 }
 
+// pingLineOfSize builds a valid ping packet whose wire form, newline included,
+// is exactly size bytes.
+func pingLineOfSize(t *testing.T, size int) []byte {
+	t.Helper()
+	const head = `{"id":1,"type":"kdeconnect.ping","body":{"m":"`
+	const tail = `"}}` + "\n"
+	if size < len(head)+len(tail) {
+		t.Fatalf("size %d is too small for a ping packet", size)
+	}
+	wire := head + strings.Repeat("x", size-len(head)-len(tail)) + tail
+	if len(wire) != size {
+		t.Fatalf("built %d bytes, want %d", len(wire), size)
+	}
+	return []byte(wire)
+}
+
+func TestReceiveSizeBoundaries(t *testing.T) {
+	const limit = 128
+	atLimit := &Link{r: bufio.NewReaderSize(bytes.NewReader(pingLineOfSize(t, limit)), readBufferSize), maxPacket: limit}
+	if _, err := atLimit.Receive(); err != nil {
+		t.Fatalf("Receive(exactly at the limit): %v", err)
+	}
+
+	oneOver := &Link{r: bufio.NewReaderSize(bytes.NewReader(pingLineOfSize(t, limit+1)), readBufferSize), maxPacket: limit}
+	if _, err := oneOver.Receive(); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("Receive(one over the limit) = %v, want a 'too large' error", err)
+	}
+}
+
 func TestReceive(t *testing.T) {
 	ping, err := protocol.New(protocol.TypePing, map[string]string{"message": "hi"})
 	if err != nil {
@@ -513,7 +542,7 @@ func TestReceiveTooLarge(t *testing.T) {
 	// No newline and comfortably more than maxPacketSize bytes must be
 	// rejected. The check only runs on full read-buffer chunks, so the data
 	// needs one buffer beyond the limit.
-	data := bytes.Repeat([]byte("a"), maxPacketSize+readBufferSize)
+	data := bytes.Repeat([]byte("a"), protocol.MaxPacketSize+readBufferSize)
 	_, err := readerLink(bytes.NewReader(data)).Receive()
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("Receive(oversized) = %v, want a 'too large' error", err)
