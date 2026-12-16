@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -235,5 +236,48 @@ func TestDispatchObserved(t *testing.T) {
 	}
 	if last := seen[len(seen)-1]; last.State != StateDone || string(last.Result) != `{"ok":true}` {
 		t.Errorf("final update = %+v, want done with the result", last)
+	}
+}
+
+// repeatReader yields n copies of one byte without allocating them.
+type repeatReader struct {
+	n int64
+	b byte
+}
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	if r.n <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.n {
+		p = p[:r.n]
+	}
+	for i := range p {
+		p[i] = r.b
+	}
+	r.n -= int64(len(p))
+	return len(p), nil
+}
+
+// hugeRequest is a valid Request whose meta field is bigger than any request
+// should be: the decoder would buffer all of it.
+func hugeRequest(n int64) io.Reader {
+	return io.MultiReader(
+		strings.NewReader(`{"id":"big","service":"compute.exec","meta":{"a":"`),
+		&repeatReader{n: n, b: 'x'},
+		strings.NewReader(`"}}`),
+	)
+}
+
+func TestDispatchRejectsOversizedRequest(t *testing.T) {
+	r := mustRegistry(t, "compute.exec", func(context.Context, Request, func(Update)) (json.RawMessage, error) {
+		t.Error("the handler of an oversized request ran")
+		return nil, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &fakeStream{r: hugeRequest(MaxRequestBytes), ctx: ctx, cancel: cancel}
+	if err := r.Dispatch(context.Background(), s); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("Dispatch = %v, want ErrRequestTooLarge", err)
 	}
 }

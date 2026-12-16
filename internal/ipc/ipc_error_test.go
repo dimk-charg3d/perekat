@@ -128,3 +128,16 @@ func TestWriteError(t *testing.T) {
 		t.Fatalf("body = %+v", body)
 	}
 }
+
+// A QR code that the daemon refused must be an error, not error text handed
+// back as if it were a picture.
+func TestClientQRRejectsErrorStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "the text is too long", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	data, err := testClient(t, srv).QR("x")
+	if err == nil {
+		t.Fatalf("QR of a rejected text returned %d bytes as a picture", len(data))
+	}
+}

@@ -208,7 +208,9 @@ func exifOrientation(r io.Reader) int {
 			order = binary.LittleEndian
 		}
 		ifd := int(order.Uint32(tiff[4:]))
-		if ifd+2 > len(tiff) {
+		// The offset comes from the file: on a 32-bit build a value above
+		// MaxInt wraps negative, and adding to it would slip past the check.
+		if ifd < 0 || ifd+2 > len(tiff) {
 			return 1
 		}
 		count := int(order.Uint16(tiff[ifd:]))

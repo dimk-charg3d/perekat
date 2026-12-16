@@ -23,6 +23,12 @@ const (
 	payloadWait    = 30 * time.Second
 )
 
+// payloadIdle is how long a payload connection may go without a byte moving
+// in either direction before it is dropped. A peer that offers a file and then
+// goes silent must not hold a goroutine and a file open forever. It is a
+// variable so a test can shorten it.
+var payloadIdle = 30 * time.Second
+
 // PayloadTransport opens the side connections that carry payloads for a link.
 type PayloadTransport interface {
 	// Offer reserves a transfer id for the packet. wait blocks until the
@@ -72,7 +78,7 @@ func (c Config) SendPayload(l *Link, wait func() (net.Conn, error), src io.Reade
 	if err := handshakeWith(tc, l); err != nil {
 		return err
 	}
-	_, err = io.Copy(tc, src)
+	_, err = io.Copy(idleConn{tc, payloadIdle}, src)
 	return err
 }
 
@@ -94,8 +100,25 @@ func (c Config) FetchPayload(ctx context.Context, l *Link, id int, dst io.Writer
 	if err := handshakeWith(tc, l); err != nil {
 		return err
 	}
-	_, err = io.CopyN(dst, tc, size)
+	_, err = io.CopyN(dst, idleConn{tc, payloadIdle}, size)
 	return err
+}
+
+// idleConn puts an idle deadline on every read and write, so a peer that
+// stops moving bytes cannot block a copy forever.
+type idleConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+func (c idleConn) Read(p []byte) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(c.idle))
+	return c.Conn.Read(p)
+}
+
+func (c idleConn) Write(p []byte) (int, error) {
+	_ = c.Conn.SetWriteDeadline(time.Now().Add(c.idle))
+	return c.Conn.Write(p)
 }
 
 // checkPayloadSize refuses a size that a peer declared but that cannot be a

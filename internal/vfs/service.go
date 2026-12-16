@@ -19,6 +19,10 @@ var ErrDenied = errors.New("file access is switched off on that device")
 // relies on.
 var ErrProtected = errors.New("this folder cannot be changed")
 
+// ErrNotRegular is returned for a path that is not an ordinary file, such as
+// a named pipe, a socket or a device.
+var ErrNotRegular = errors.New("not a regular file")
+
 const (
 	// DefaultMaxEntries keeps the listing of a huge folder to a sane size.
 	DefaultMaxEntries = 5000
@@ -232,7 +236,7 @@ func (s *Service) Read(ctx context.Context, path string, offset int64, length in
 	if length <= 0 || length > s.chunk() {
 		length = s.chunk()
 	}
-	f, err := OpenNoFollow(path, os.O_RDONLY, 0)
+	f, err := OpenRegular(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, Plain(err)
 	}
@@ -254,7 +258,7 @@ func (s *Service) Write(ctx context.Context, path string, data []byte, offset in
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := OpenNoFollow(path, os.O_WRONLY, 0)
+	f, err := OpenRegular(path, os.O_WRONLY, 0)
 	if err != nil {
 		return Plain(err)
 	}
@@ -274,7 +278,7 @@ func (s *Service) Truncate(ctx context.Context, path string, size int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := OpenNoFollow(path, os.O_WRONLY, 0)
+	f, err := OpenRegular(path, os.O_WRONLY, 0)
 	if err != nil {
 		return Plain(err)
 	}
@@ -316,7 +320,7 @@ func (s *Service) Create(ctx context.Context, path string, unique bool) (string,
 		path = UniquePath(path)
 		flags |= os.O_EXCL
 	}
-	f, err := OpenNoFollow(path, flags, 0o644)
+	f, err := OpenRegular(path, flags, 0o644)
 	if err == nil {
 		err = f.Close()
 	}

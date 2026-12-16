@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"sync"
 
@@ -13,6 +14,13 @@ import (
 
 // ErrUnknownService is returned when no handler is registered for a request.
 var ErrUnknownService = errors.New("unknown task service")
+
+// MaxRequestBytes bounds one task request. A stream has no packet limit, so
+// without it a peer could grow the decoder's buffer until memory runs out.
+const MaxRequestBytes = 32 << 20
+
+// ErrRequestTooLarge is returned for a request above MaxRequestBytes.
+var ErrRequestTooLarge = errors.New("task: request is too large")
 
 // Registry maps service names to handlers. It is safe for concurrent use.
 type Registry struct {
@@ -113,11 +121,30 @@ func (r *Registry) Dispatch(ctx context.Context, s stream.Stream) error {
 	return r.DispatchObserved(ctx, s, nil)
 }
 
+// limitedReader stops a decoder after a fixed number of bytes instead of
+// letting it buffer whatever the peer sends.
+type limitedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (l *limitedReader) Read(p []byte) (int, error) {
+	if l.left <= 0 {
+		return 0, ErrRequestTooLarge
+	}
+	if int64(len(p)) > l.left {
+		p = p[:l.left]
+	}
+	n, err := l.r.Read(p)
+	l.left -= int64(n)
+	return n, err
+}
+
 // DispatchObserved is Dispatch with a hook that sees every Update before it is
 // written to the stream. The hook runs on the dispatch goroutine, so it must
 // not block; publishing an event is the intended use.
 func (r *Registry) DispatchObserved(ctx context.Context, s stream.Stream, observe func(Update)) error {
-	dec := json.NewDecoder(s)
+	dec := json.NewDecoder(&limitedReader{r: s, left: MaxRequestBytes})
 	var req Request
 	if err := dec.Decode(&req); err != nil {
 		return fmt.Errorf("task: decode request: %w", err)

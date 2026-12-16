@@ -391,6 +391,9 @@ func (c *Client) QR(text string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, errorFromResponse(resp)
+	}
 	return io.ReadAll(resp.Body)
 }
 

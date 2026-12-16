@@ -105,3 +105,17 @@ func TestExifOrientation(t *testing.T) {
 		t.Fatalf("exif orientation = %d, want 6", got)
 	}
 }
+
+// A crafted Exif block may name an IFD far outside itself. The parser must
+// refuse it instead of trusting the offset.
+func TestExifOrientationHugeIFDOffset(t *testing.T) {
+	tiff := []byte{'I', 'I', 0x2a, 0x00, 0xfe, 0xff, 0xff, 0xff}
+	tiff = append(tiff, make([]byte, 8)...)
+	seg := append([]byte("Exif\x00\x00"), tiff...)
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xe1}
+	jpeg = binary.BigEndian.AppendUint16(jpeg, uint16(2+len(seg)))
+	jpeg = append(jpeg, seg...)
+	if got := exifOrientation(bytes.NewReader(jpeg)); got != 1 {
+		t.Fatalf("orientation = %d, want 1", got)
+	}
+}
