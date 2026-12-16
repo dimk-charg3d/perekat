@@ -2,7 +2,9 @@ DELETE /clipboard
 GET /agent/approvals
 GET /agent/approvals/{id}
 GET /agent/audit
+GET /agent/mcp
 GET /agent/policy
+GET /agent/tasks
 GET /clipboard
 GET /commands
 GET /commands-path
@@ -11,6 +13,7 @@ GET /compute/tasks
 GET /compute/tasks/{id}
 GET /compute/tasks/{id}/logs
 GET /devices
+GET /events
 GET /fs/raw
 GET /fs/thumb
 GET /notifications
@@ -25,6 +28,7 @@ GET /ui
 GET /version
 POST /agent/approvals
 POST /agent/approvals/{id}/decide
+POST /agent/mcp/check
 POST /clipboard
 POST /clipboard/pin
 POST /clipboard/use
@@ -52,6 +56,8 @@ POST /run
 POST /send
 POST /text
 POST /unpair
+PUT /agent/mcp
+PUT /agent/policy
 PUT /commands
 PUT /settings
 PUT /sync

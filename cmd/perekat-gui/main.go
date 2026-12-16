@@ -28,6 +28,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/app"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/deploy"
@@ -183,8 +184,64 @@ func (a *App) FSUpload(id, dir, title string) (int, error) {
 	return len(paths), a.client.FSPaste(ipc.Paste{Src: core.SelfDevice, Paths: paths, Dst: id, Dir: dir})
 }
 
-func (a *App) Settings() (core.Settings, error) { return a.client.Settings() }
+// callContext is the window's context, or a plain one before Wails started.
+func (a *App) callContext() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
 
+// AgentApprovals lists the approvals waiting for a person.
+func (a *App) AgentApprovals() ([]agentpolicy.Approval, error) {
+	return a.client.AgentApprovals(a.callContext())
+}
+
+// DecideApproval answers an approval: allow_once, allow_15m or deny.
+func (a *App) DecideApproval(id, decision string) (agentpolicy.Approval, error) {
+	choice, err := agentpolicy.ParseChoice(decision)
+	if err != nil {
+		return agentpolicy.Approval{}, err
+	}
+	return a.client.AgentDecide(a.callContext(), id, choice)
+}
+
+// AgentAudit returns the latest audit entries.
+func (a *App) AgentAudit() ([]agentpolicy.AuditEntry, error) {
+	return a.client.AgentAudit(a.callContext(), 0, 100)
+}
+
+// AgentTasks returns compute jobs, running stream tasks and task services.
+func (a *App) AgentTasks() (ipc.AgentTasks, error) {
+	return a.client.AgentTasks(a.callContext())
+}
+
+// AgentPolicy returns the access policy in force.
+func (a *App) AgentPolicy() (ipc.AgentPolicy, error) {
+	return a.client.AgentPolicy(a.callContext())
+}
+
+// SaveAgentPolicy changes the access profile, roots or allowed recipes.
+func (a *App) SaveAgentPolicy(p ipc.AgentPolicy) (ipc.AgentPolicy, error) {
+	return a.client.SaveAgentPolicy(a.callContext(), p)
+}
+
+// AgentMCP returns the state of the MCP over HTTP endpoint.
+func (a *App) AgentMCP() (ipc.MCPStatus, error) {
+	return a.client.AgentMCP(a.callContext())
+}
+
+// SaveAgentMCP turns the MCP over HTTP endpoint on or off.
+func (a *App) SaveAgentMCP(on bool) (ipc.MCPStatus, error) {
+	return a.client.SaveAgentMCP(a.callContext(), on)
+}
+
+// CheckAgentMCP self-checks the MCP over HTTP endpoint.
+func (a *App) CheckAgentMCP() (ipc.MCPCheck, error) {
+	return a.client.CheckAgentMCP(a.callContext())
+}
+
+func (a *App) Settings() (core.Settings, error)   { return a.client.Settings() }
 func (a *App) SaveSettings(s core.Settings) error { return a.client.SaveSettings(s) }
 
 // SetDeviceColor chooses the colour a device is shown in.
@@ -400,7 +457,7 @@ func inBrowser(ctx context.Context, quit func()) error {
 	host := http.NewServeMux()
 	host.HandleFunc("POST /host/quit", func(w http.ResponseWriter, r *http.Request) { quit() })
 	showPage(address)
-	return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), host)
+	return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), host, app.LocalOptions()...)
 }
 
 // showPage shows the interface as a window of its own where a browser can

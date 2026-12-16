@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -60,6 +61,7 @@ type Broker struct {
 	roots        []string
 	bus          *event.Bus
 	audit        *Audit
+	dir          string
 	timeout      time.Duration
 	grantTTL     time.Duration
 	now          func() time.Time
@@ -113,6 +115,55 @@ func (b *Broker) Profile() Profile {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.profile
+}
+
+// Policy returns the profile, roots and pre-approved tools in force.
+func (b *Broker) Policy() Policy {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return Policy{Profile: b.profile, Roots: slices.Clone(b.roots), AllowedTools: b.allowedToolNames()}
+}
+
+// allowedToolNames lists the allowlisted tools; the caller holds b.mu.
+func (b *Broker) allowedToolNames() []string {
+	names := make([]string, 0, len(b.allowedTools))
+	for name := range b.allowedTools {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// SetPolicy validates and applies p. A broker opened from a directory also
+// writes it back to agent_policy.json, so the choice survives a restart.
+func (b *Broker) SetPolicy(p Policy) error {
+	profile, err := ParseProfile(string(p.Profile))
+	if err != nil {
+		return err
+	}
+	roots := make([]string, 0, len(p.Roots))
+	for _, root := range p.Roots {
+		if root == "" {
+			continue
+		}
+		if !filepath.IsAbs(root) {
+			return fmt.Errorf("root %q is not an absolute path", root)
+		}
+		roots = append(roots, filepath.Clean(root))
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.savePolicy(policyFile{Profile: string(profile), Roots: roots, AllowedTools: p.AllowedTools}); err != nil {
+		return err
+	}
+	b.profile = profile
+	b.roots = roots
+	b.allowedTools = make(map[string]bool, len(p.AllowedTools))
+	for _, tool := range p.AllowedTools {
+		b.allowedTools[tool] = true
+	}
+	return nil
 }
 
 // Roots returns a copy of the allowed roots.

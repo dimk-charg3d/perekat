@@ -53,7 +53,43 @@ func Open(dir string, bus *event.Bus, paired func(string) bool) (*Broker, error)
 		return nil, err
 	}
 	cfg.Audit = audit
-	return New(cfg), nil
+	b := New(cfg)
+	b.dir = dir
+	return b, nil
+}
+
+// savePolicy writes pf to the broker's policy file, if it was opened from one.
+// It replaces the file atomically so a crash never leaves half a policy.
+func (b *Broker) savePolicy(pf policyFile) error {
+	if b.dir == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(pf, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(b.dir, "agent_policy.json")
+	tmp, err := os.CreateTemp(b.dir, ".agent_policy-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // Close closes the audit log.

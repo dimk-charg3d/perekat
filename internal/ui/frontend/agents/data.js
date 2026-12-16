@@ -52,13 +52,13 @@ const agentData = (() => {
   return {
     approvals: () => call(["AgentApprovals"], "GET", "/agent/approvals"),
     decide: (id, decision) =>
-      call(["DecideApproval"], "POST", "/agent/approvals/" + encodeURIComponent(id) + "/decide", { decision }, [id, decision]),
+      call(["DecideApproval"], "POST", "/agent/approvals/" + encodeURIComponent(id) + "/decide", { choice: decision }, [id, decision]),
     audit: () => call(["AgentAudit"], "GET", "/agent/audit"),
     tasks: () => call(["AgentTasks"], "GET", "/agent/tasks"),
     policy: () => call(["AgentPolicy"], "GET", "/agent/policy"),
     savePolicy: (policy) => call(["SaveAgentPolicy"], "PUT", "/agent/policy", policy),
     mcp: () => call(["AgentMCP"], "GET", "/agent/mcp"),
-    saveMCP: (http) => call(["SaveAgentMCP"], "PUT", "/agent/mcp", { http }),
+    saveMCP: (http) => call(["SaveAgentMCP"], "PUT", "/agent/mcp", { http }, [http]),
     checkMCP: () => call(["CheckAgentMCP"], "POST", "/agent/mcp/check"),
   };
 })();

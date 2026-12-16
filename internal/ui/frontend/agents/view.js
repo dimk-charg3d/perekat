@@ -200,6 +200,7 @@ function agentApprovalsCard() {
 
 function agentApprovalRow(a) {
   const id = a.id !== undefined ? a.id : a.ID;
+  const req = a.request || a;
   const decide = async (decision) => {
     for (const b of buttons) b.disabled = true;
     const r = await agentData.decide(id, decision);
@@ -215,16 +216,16 @@ function agentApprovalRow(a) {
     agentButton(t("agentAllow15"), () => decide("allow_15m")),
     agentButton(t("agentDeny"), () => decide("deny")),
   ];
-  const what = [a.tool || a.action || "", a.path || ""].filter(Boolean).join(" · ");
-  const when = a.created || a.time || a.ts;
+  const what = [req.tool, req.path].filter(Boolean).join(" · ");
+  const when = a.createdAt || a.created || a.time || a.ts;
   return h(
     "div",
     { class: "agent-approval" },
     h(
       "div",
       { class: "agent-approval-text" },
-      h("div", { class: "agent-approval-title" }, what || t("agentAction")),
-      h("div", { class: "muted small" }, [a.deviceName || a.device, a.action, when ? agentTime(when) : ""].filter(Boolean).join(" · ")),
+      h("div", { class: "agent-approval-title" }, what || req.summary || t("agentAction")),
+      h("div", { class: "muted small" }, [req.device, req.action, when ? agentTime(when) : ""].filter(Boolean).join(" · ")),
     ),
     h("div", { class: "row agent-approval-actions" }, ...buttons),
   );
@@ -253,15 +254,15 @@ function agentTime(ts) {
 }
 
 function agentTaskRow(j) {
-  const size = j.size || j.total || 0;
-  const done = j.done || j.progress || 0;
+  const ratio = typeof j.progress === "number" ? j.progress : j.state === "done" ? 1 : 0;
   const fill = h("i", {});
-  fill.style.width = (size ? Math.min(100, (done / size) * 100) : j.state === "done" ? 100 : 0) + "%";
+  fill.style.width = Math.round(Math.max(0, Math.min(1, ratio)) * 100) + "%";
+  const name = j.recipe || j.service || j.name || j.tool || j.id || "";
   return h(
     "div",
     { class: "agent-task" },
-    h("span", { class: "agent-task-name" }, j.recipe || j.name || j.tool || j.id || ""),
-    h("span", { class: "muted small" }, [j.device, j.state].filter(Boolean).join(" · ")),
+    h("span", { class: "agent-task-name" }, name),
+    h("span", { class: "muted small" }, [j.device, j.state, j.message].filter(Boolean).join(" · ")),
     h("span", { class: "agent-task-bar" }, fill),
   );
 }
@@ -275,7 +276,8 @@ async function agentLoadAudit() {
   if (!box) return;
   const [audit, tasks] = await Promise.all([agentData.audit(), agentData.tasks()]);
   const rows = audit.ok && Array.isArray(audit.value) ? audit.value : [];
-  const jobs = tasks.ok && Array.isArray(tasks.value) ? tasks.value : [];
+  const status = tasks.ok && tasks.value ? tasks.value : {};
+  const jobs = [...(status.compute || []), ...(status.tasks || [])];
   const out = [];
   if (rows.length) {
     out.push(
@@ -310,6 +312,7 @@ async function renderAgents() {
     agents.watching = true;
     perekatEvents.on("approval.requested", agentLoadApprovals);
     perekatEvents.on("approval.decided", agentLoadApprovals);
+    perekatEvents.on("task.state", agentLoadAudit);
   }
   clearInterval(agents.timer);
   agents.timer = setInterval(() => {

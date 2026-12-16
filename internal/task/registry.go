@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 
 	"github.com/charg3d/perekat/internal/stream"
@@ -17,11 +18,63 @@ var ErrUnknownService = errors.New("unknown task service")
 type Registry struct {
 	mu       sync.RWMutex
 	handlers map[string]Handler
+	active   map[string]Running
+}
+
+// Running is one task a dispatch is handling now.
+type Running struct {
+	ID       string  `json:"id"`
+	Service  string  `json:"service"`
+	State    State   `json:"state"`
+	Progress float64 `json:"progress,omitempty"`
+	Message  string  `json:"message,omitempty"`
 }
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{handlers: make(map[string]Handler)}
+	return &Registry{handlers: make(map[string]Handler), active: make(map[string]Running)}
+}
+
+// Services lists the registered service names, sorted.
+func (r *Registry) Services() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.handlers))
+	for name := range r.handlers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Running lists the tasks being handled now, sorted by id.
+func (r *Registry) Running() []Running {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	list := make([]Running, 0, len(r.active))
+	for _, task := range r.active {
+		list = append(list, task)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+	return list
+}
+
+// track records the latest update of a task; a final state removes it.
+func (r *Registry) track(req Request, u Update) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if u.IsFinal() {
+		delete(r.active, req.ID)
+		return
+	}
+	r.active[req.ID] = Running{ID: req.ID, Service: req.Service, State: u.State, Progress: u.Progress, Message: u.Message}
+}
+
+// forget drops a task that ended without a final update.
+func (r *Registry) forget(id string) {
+	r.mu.Lock()
+	delete(r.active, id)
+	r.mu.Unlock()
 }
 
 // Register adds a handler. Registering a service twice is an error.
@@ -72,6 +125,8 @@ func (r *Registry) DispatchObserved(ctx context.Context, s stream.Stream, observ
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Forget the task however the dispatch ends.
+	defer r.forget(req.ID)
 	// The stream context ends on reset, close or link death.
 	go func() {
 		select {
@@ -83,9 +138,10 @@ func (r *Registry) DispatchObserved(ctx context.Context, s stream.Stream, observ
 
 	var emu sync.Mutex
 	emit := func(u Update) {
+		u.ID = req.ID
+		r.track(req, u)
 		emu.Lock()
 		defer emu.Unlock()
-		u.ID = req.ID
 		if observe != nil {
 			observe(u)
 		}

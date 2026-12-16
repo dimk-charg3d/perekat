@@ -114,6 +114,7 @@ type Option func(*options)
 type options struct {
 	agent   *agentpolicy.Broker
 	compute *compute.Manager
+	mcp     MCPBridge
 }
 
 // WithAgent adds the agent approval and audit routes, backed by b. Without it
@@ -126,6 +127,11 @@ func WithAgent(b *agentpolicy.Broker) Option {
 // WithCompute adds the compute routes, backed by m.
 func WithCompute(m *compute.Manager) Option {
 	return func(o *options) { o.compute = m }
+}
+
+// WithMCP adds the MCP over HTTP status routes, backed by bridge.
+func WithMCP(bridge MCPBridge) Option {
+	return func(o *options) { o.mcp = bridge }
 }
 
 // newServer registers the built-in routes in a Server.
@@ -145,7 +151,8 @@ func newServer(c *core.Core, opts ...Option) *Server {
 		registerSettingsRoutes(c),
 		registerRelayRoutes(c),
 		registerTransferRoutes(c),
-		registerAgentRoutes(o.agent),
+		registerEventRoutes(c),
+		registerAgentRoutes(c, o.agent, o.compute, o.mcp),
 		registerComputeRoutes(o.compute),
 	} {
 		for _, r := range group {
@@ -159,9 +166,11 @@ func newServer(c *core.Core, opts ...Option) *Server {
 // local TCP listener, for a client that cannot use the socket. Every API call
 // must carry the token: other programs on the machine can reach the port.
 //
-// extra, if given, handles the calls under /api/host/.
-func ServeHTTP(ctx context.Context, ln net.Listener, c *core.Core, token string, assets fs.FS, extra http.Handler) error {
-	daemon := Handler(c)
+// extra, if given, handles the calls under /api/host/. opts are the same
+// options the socket API was built with, so a browser sees the same agent and
+// compute routes as a local client.
+func ServeHTTP(ctx context.Context, ln net.Listener, c *core.Core, token string, assets fs.FS, extra http.Handler, opts ...Option) error {
+	daemon := Handler(c, opts...)
 	api := http.StripPrefix("/api", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if extra != nil && strings.HasPrefix(r.URL.Path, "/host/") {
 			extra.ServeHTTP(w, r)
@@ -172,9 +181,10 @@ func ServeHTTP(ctx context.Context, ln net.Listener, c *core.Core, token string,
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		given := r.Header.Get("X-Perekat-Token")
-		// A picture or a video is asked for by the page itself, which cannot
-		// add a header, so reading a file may carry the token in the address.
-		if given == "" && r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/fs/") || r.URL.Path == "/api/qr") {
+		// A picture, a video or an event stream is asked for by the page
+		// itself, which cannot add a header, so these may carry the token in
+		// the address.
+		if given == "" && r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/fs/") || r.URL.Path == "/api/qr" || r.URL.Path == "/api/events") {
 			given = r.URL.Query().Get("token")
 		}
 		if subtle.ConstantTimeCompare([]byte(given), []byte(token)) != 1 {

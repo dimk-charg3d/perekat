@@ -68,7 +68,7 @@ func Run(ctx context.Context, log *slog.Logger, configDir, downloadDir, deviceNa
 			announced = true
 			fmt.Printf("http://%s/#%s\n", addr, token)
 		}
-		return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), hostRoutes(c))
+		return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), hostRoutes(c), app.LocalOptions()...)
 	}
 	return app.Run(ctx, log)
 }
