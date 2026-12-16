@@ -88,15 +88,16 @@ func TestInfoPairingFields(t *testing.T) {
 	d := &device{identity: l.Peer, link: l}
 
 	const ts = 1700000000
+	d.pairCert = l.Cert
 	d.setState(pairRequested, ts)
 	info := c.info(id, d)
-	if info.Pairing != "requested" || info.Key != c.key(l, ts) {
+	if info.Pairing != "requested" || info.Key != c.key(l.Cert, ts) {
 		t.Fatalf("requested info = %+v", info)
 	}
 
 	d.setState(pairIncoming, ts+1)
 	info = c.info(id, d)
-	if info.Pairing != "incoming" || info.Key != c.key(l, ts+1) {
+	if info.Pairing != "incoming" || info.Key != c.key(l.Cert, ts+1) {
 		t.Fatalf("incoming info = %+v", info)
 	}
 

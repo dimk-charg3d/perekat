@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bytes"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +115,7 @@ func TestPairIncomingThenAccept(t *testing.T) {
 	if _, paired := c.trust.Get(testPeerID); paired {
 		t.Fatal("a request alone must not pair the device")
 	}
-	if info := c.info(testPeerID, d); info.Pairing != "incoming" || info.Key == "" || info.Key != c.key(l, ts) {
+	if info := c.info(testPeerID, d); info.Pairing != "incoming" || info.Key == "" || info.Key != c.key(l.Cert, ts) {
 		t.Fatalf("incoming info = %+v", info)
 	}
 
@@ -148,7 +150,7 @@ func TestPairRequestThenPeerAccepts(t *testing.T) {
 	if d.state != pairRequested || d.ts == 0 {
 		t.Fatalf("after sending: state %v, ts %d", d.state, d.ts)
 	}
-	if info.Pairing != "requested" || info.Key != c.key(l, d.ts) {
+	if info.Pairing != "requested" || info.Key != c.key(l.Cert, d.ts) {
 		t.Fatalf("requested info = %+v", info)
 	}
 	if _, err := c.Pair(testPeerID); err == nil {
@@ -244,7 +246,7 @@ func TestPairRefusalAndUnpair(t *testing.T) {
 	})
 }
 
-func TestPairRepairAsksAgain(t *testing.T) {
+func TestPairRequestFromPairedDeviceKeepsPairing(t *testing.T) {
 	c := newTestCore(t)
 	l := peerLink(t, c)
 	d := registerPeer(c, l)
@@ -254,11 +256,11 @@ func TestPairRepairAsksAgain(t *testing.T) {
 
 	ts := time.Now().Unix()
 	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Timestamp: ts}))
-	if _, paired := c.trust.Get(testPeerID); paired {
-		t.Fatal("a new request from a paired device should drop the old pairing")
+	if _, paired := c.trust.Get(testPeerID); !paired {
+		t.Fatal("an incoming request must not drop an existing pairing")
 	}
-	if d.state != pairIncoming || d.ts != ts {
-		t.Fatalf("state = %v, ts = %d", d.state, d.ts)
+	if d.state != pairNone {
+		t.Fatalf("state = %v, want none", d.state)
 	}
 }
 
@@ -320,4 +322,193 @@ func TestPairStateGenerationBumps(t *testing.T) {
 // test is not worth it. The generation it relies on is covered above.
 func TestPairTimeoutExpires(t *testing.T) {
 	t.Skip("waits pairTimeout (30s); the generation logic is covered by TestPairStateGenerationBumps")
+}
+
+// perekatPeerLink is a real link to a peer that advertises perekat.peer, so
+// the pairing key exchange applies to it.
+func perekatPeerLink(t *testing.T, c *Core) *link.Link {
+	t.Helper()
+	l, _ := connectTestLink(t, c, protocol.Identity{
+		DeviceID:             testPeerID,
+		DeviceName:           "Peer",
+		DeviceType:           "desktop",
+		IncomingCapabilities: []string{protocol.TypePeer},
+		OutgoingCapabilities: []string{protocol.TypePeer},
+	})
+	return l
+}
+
+func TestPairIncomingRequiresTheDisplayedKey(t *testing.T) {
+	c := newTestCore(t)
+	l := perekatPeerLink(t, c)
+	d := registerPeer(c, l)
+
+	ts := time.Now().Unix()
+	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Timestamp: ts}))
+	if d.state != pairIncoming {
+		t.Fatalf("state = %v, want incoming", d.state)
+	}
+	key := c.key(l.Cert, ts)
+	if info := c.info(testPeerID, d); info.Key != key {
+		t.Fatalf("displayed key = %q, want %q", info.Key, key)
+	}
+
+	if _, err := c.Pair(testPeerID); err == nil {
+		t.Fatal("accepting without the key must fail")
+	}
+	if _, paired := c.trust.Get(testPeerID); paired {
+		t.Fatal("a failed acceptance must not pair")
+	}
+	if d.state != pairIncoming {
+		t.Fatalf("a failed acceptance cleared the request: state %v", d.state)
+	}
+
+	// The key is shown grouped and in lower case by some clients.
+	typed := strings.ToLower(key[:4] + " " + key[4:])
+	if _, err := c.PairWithKey(testPeerID, typed); err != nil {
+		t.Fatalf("accepting with the displayed key: %v", err)
+	}
+	if _, paired := c.trust.Get(testPeerID); !paired {
+		t.Fatal("the acceptance did not pair the device")
+	}
+	if d.state != pairNone || d.pairCert != nil {
+		t.Fatalf("after acceptance: state %v, cert %v", d.state, d.pairCert)
+	}
+}
+
+func TestPairIncomingWrongKeyKeepsTheRequest(t *testing.T) {
+	c := newTestCore(t)
+	l := perekatPeerLink(t, c)
+	d := registerPeer(c, l)
+
+	ts := time.Now().Unix()
+	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Timestamp: ts}))
+	if _, err := c.PairWithKey(testPeerID, "00000000"); err == nil {
+		t.Fatal("a wrong key was accepted")
+	}
+	if _, paired := c.trust.Get(testPeerID); paired {
+		t.Fatal("a wrong key paired the device")
+	}
+	if d.state != pairIncoming || d.ts != ts {
+		t.Fatalf("a wrong key cleared the request: state %v, ts %d", d.state, d.ts)
+	}
+	if _, err := c.PairWithKey(testPeerID, c.key(l.Cert, ts)); err != nil {
+		t.Fatalf("the right key after a wrong one: %v", err)
+	}
+}
+
+func TestPairAcceptsOnlyTheMatchingKey(t *testing.T) {
+	c := newTestCore(t)
+	l := perekatPeerLink(t, c)
+	d := registerPeer(c, l)
+
+	if _, err := c.Pair(testPeerID); err != nil {
+		t.Fatalf("sending a request: %v", err)
+	}
+	key := c.key(l.Cert, d.ts)
+
+	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Key: "DEADBEEF"}))
+	if _, paired := c.trust.Get(testPeerID); paired {
+		t.Fatal("an acceptance with a wrong key paired the device")
+	}
+	if d.state != pairRequested {
+		t.Fatalf("a wrong acceptance cleared our request: state %v", d.state)
+	}
+
+	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Key: strings.ToLower(key)}))
+	if _, paired := c.trust.Get(testPeerID); !paired {
+		t.Fatal("an acceptance with the right key did not pair")
+	}
+	if d.state != pairNone {
+		t.Fatalf("state after acceptance = %v", d.state)
+	}
+}
+
+// A second link with the same DeviceID but another certificate must not take
+// over a pending request or be paired by its acceptance.
+func TestPairRacingLinkWithAnotherCertificate(t *testing.T) {
+	c := newTestCore(t)
+	l1 := perekatPeerLink(t, c)
+	l2 := perekatPeerLink(t, c)
+	if bytes.Equal(l1.Cert.Raw, l2.Cert.Raw) {
+		t.Fatal("the test needs two different certificates")
+	}
+	d := registerPeer(c, l1)
+
+	ts := time.Now().Unix()
+	c.handlePair(l1, pairPacket(t, protocol.Pair{Pair: true, Timestamp: ts}))
+	key := c.key(l1.Cert, ts)
+
+	// The second link replaces the first one, as attach would do.
+	d.link = l2
+	c.handlePair(l2, pairPacket(t, protocol.Pair{Pair: true, Timestamp: ts + 1}))
+	if d.state != pairIncoming || d.ts != ts {
+		t.Fatalf("the second link changed the pending request: state %v, ts %d", d.state, d.ts)
+	}
+	if !bytes.Equal(d.pairCert.Raw, l1.Cert.Raw) {
+		t.Fatal("the pending request is not pinned to the first certificate")
+	}
+	if info := c.info(testPeerID, d); info.Key != key {
+		t.Fatalf("displayed key = %q, want the pinned %q", info.Key, key)
+	}
+
+	c.handlePair(l2, pairPacket(t, protocol.Pair{Pair: true, Key: c.key(l2.Cert, ts)}))
+	if _, paired := c.trust.Get(testPeerID); paired {
+		t.Fatal("an acceptance from the second certificate paired the device")
+	}
+
+	if _, err := c.PairWithKey(testPeerID, key); err == nil {
+		t.Fatal("accepting over a link with another certificate must fail")
+	}
+	if _, paired := c.trust.Get(testPeerID); paired {
+		t.Fatal("the failed acceptance paired the device")
+	}
+	if d.state != pairNone || d.pairCert != nil {
+		t.Fatalf("the stale request survived: state %v, cert %v", d.state, d.pairCert)
+	}
+}
+
+func TestPairReplayedAcceptanceDoesNothing(t *testing.T) {
+	c := newTestCore(t)
+	l := perekatPeerLink(t, c)
+	d := registerPeer(c, l)
+
+	if _, err := c.Pair(testPeerID); err != nil {
+		t.Fatal(err)
+	}
+	key := c.key(l.Cert, d.ts)
+	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Key: key}))
+	if _, paired := c.trust.Get(testPeerID); !paired {
+		t.Fatal("the first acceptance did not pair")
+	}
+	if err := c.trust.Remove(testPeerID); err != nil {
+		t.Fatal(err)
+	}
+
+	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Key: key}))
+	if _, paired := c.trust.Get(testPeerID); paired {
+		t.Fatal("a replayed acceptance paired the device again")
+	}
+	if d.state != pairNone {
+		t.Fatalf("a replayed acceptance started a request: state %v", d.state)
+	}
+}
+
+func TestPairAcceptAfterTimeoutFails(t *testing.T) {
+	c := newTestCore(t)
+	l := perekatPeerLink(t, c)
+	d := registerPeer(c, l)
+
+	ts := time.Now().Unix()
+	c.handlePair(l, pairPacket(t, protocol.Pair{Pair: true, Timestamp: ts}))
+	key := c.key(l.Cert, ts)
+	// What the expiry timer does, without waiting pairTimeout.
+	d.setState(pairNone, 0)
+
+	if _, err := c.PairWithKey(testPeerID, key); err == nil {
+		t.Fatal("accepting an expired request must fail")
+	}
+	if _, paired := c.trust.Get(testPeerID); paired {
+		t.Fatal("an expired request paired the device")
+	}
 }

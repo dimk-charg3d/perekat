@@ -130,10 +130,13 @@ type Identity struct {
 }
 
 // Pair is the body of a kdeconnect.pair packet. A request carries the sender's
-// clock in seconds; an acceptance or a refusal carries no timestamp.
+// clock in seconds; an acceptance or a refusal carries no timestamp. Key is a
+// perekat extension: the code both devices display, echoed on acceptance so the
+// peer can check it. KDE Connect ignores it and sends none.
 type Pair struct {
-	Pair      bool  `json:"pair"`
-	Timestamp int64 `json:"timestamp,omitempty"`
+	Pair      bool   `json:"pair"`
+	Timestamp int64  `json:"timestamp,omitempty"`
+	Key       string `json:"key,omitempty"`
 }
 
 // Heartbeat is the body of a perekat.heartbeat probe. A probe has Reply unset;

@@ -305,9 +305,13 @@ func (c *Client) Devices() ([]core.DeviceInfo, error) {
 	return out, c.call(http.MethodGet, "/devices", &out)
 }
 
-func (c *Client) Pair(device string) (core.DeviceInfo, error) {
+func (c *Client) Pair(device, key string) (core.DeviceInfo, error) {
 	var out core.DeviceInfo
-	return out, c.call(http.MethodPost, "/pair?device="+url.QueryEscape(device), &out)
+	q := "/pair?device=" + url.QueryEscape(device)
+	if key != "" {
+		q += "&key=" + url.QueryEscape(key)
+	}
+	return out, c.call(http.MethodPost, q, &out)
 }
 
 func (c *Client) Unpair(device string) error {

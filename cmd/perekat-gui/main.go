@@ -215,8 +215,8 @@ func (a *App) Ring(id string) error { return a.client.Ring(id) }
 
 func (a *App) Refresh() error { return a.client.Refresh() }
 
-func (a *App) Pair(id string) error {
-	_, err := a.client.Pair(id)
+func (a *App) Pair(id, key string) error {
+	_, err := a.client.Pair(id, key)
 	return err
 }
 

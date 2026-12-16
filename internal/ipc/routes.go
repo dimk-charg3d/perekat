@@ -52,7 +52,7 @@ func registerDeviceRoutes(c *core.Core) []route {
 			json.NewEncoder(w).Encode(devices)
 		}},
 		{http.MethodPost, "/pair", func(w http.ResponseWriter, r *http.Request) {
-			info, err := c.Pair(r.URL.Query().Get("device"))
+			info, err := c.PairWithKey(r.URL.Query().Get("device"), r.URL.Query().Get("key"))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return

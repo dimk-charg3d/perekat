@@ -124,8 +124,8 @@ func TestKeyIsOrderIndependent(t *testing.T) {
 	linkOne, linkTwo := testLink(t, one, "one", "One", "desktop"), testLink(t, two, "two", "Two", "desktop")
 
 	const ts = 1700000000
-	a := one.key(linkTwo, ts)
-	b := two.key(linkOne, ts)
+	a := one.key(linkTwo.Cert, ts)
+	b := two.key(linkOne.Cert, ts)
 	if a != b {
 		t.Fatalf("key depends on which device asks: %q != %q", a, b)
 	}
@@ -137,10 +137,10 @@ func TestKeyIsOrderIndependent(t *testing.T) {
 			t.Fatalf("key %q is not uppercase hex", a)
 		}
 	}
-	if other := one.key(linkTwo, ts+1); other == a {
+	if other := one.key(linkTwo.Cert, ts+1); other == a {
 		t.Fatal("key should depend on the timestamp")
 	}
-	if again := one.key(linkTwo, ts); again != a {
+	if again := one.key(linkTwo.Cert, ts); again != a {
 		t.Fatal("key is not deterministic")
 	}
 }

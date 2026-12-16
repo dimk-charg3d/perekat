@@ -119,7 +119,7 @@ function renderDevice() {
     );
   }
   if (d.pairing === "incoming") {
-    body.append(codeNotice(t("incomingTitle"), d, button(t("accept"), "primary", () => run(() => api.Pair(d.id))), button(t("reject"), "", () => run(() => api.Unpair(d.id)))));
+    body.append(codeNotice(t("incomingTitle"), d, button(t("accept"), "primary", () => run(() => api.Pair(d.id, d.key))), button(t("reject"), "", () => run(() => api.Unpair(d.id)))));
   } else if (d.pairing === "requested") {
     body.append(codeNotice(t("requestedTitle"), d, button(t("cancel"), "", () => run(() => api.Unpair(d.id)))));
   } else if (!d.paired) {
