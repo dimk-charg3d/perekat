@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charg3d/perekat/internal/protocol"
 )
 
 type fetchResult struct {
@@ -125,5 +128,42 @@ func TestFetchPayloadDialError(t *testing.T) {
 	var dst bytes.Buffer
 	if err := a.FetchPayload(ctx, la, port, &dst, 0); err == nil {
 		t.Fatal("FetchPayload to a closed port should fail")
+	}
+}
+
+func TestPayloadSizeLimits(t *testing.T) {
+	cases := []struct {
+		name string
+		size int64
+		ok   bool
+	}{
+		{"zero", 0, true},
+		{"small", 1024, true},
+		{"exactly at the limit", protocol.MaxPayloadSize, true},
+		{"one over", protocol.MaxPayloadSize + 1, false},
+		{"negative", -1, false},
+		{"huge declared", math.MaxInt64, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkPayloadSize(c.size)
+			if c.ok && err != nil {
+				t.Fatalf("size %d: %v", c.size, err)
+			}
+			if !c.ok && err == nil {
+				t.Fatalf("size %d was accepted", c.size)
+			}
+		})
+	}
+}
+
+// An oversized declared size must be refused before a connection is opened:
+// the link has no payload transport, so dialing would panic.
+func TestFetchPayloadRejectsOversizedBeforeDial(t *testing.T) {
+	l := &Link{}
+	for _, size := range []int64{-1, protocol.MaxPayloadSize + 1, math.MaxInt64} {
+		if err := (Config{}).FetchPayload(context.Background(), l, 1, &bytes.Buffer{}, size); err == nil {
+			t.Errorf("FetchPayload(size %d) was accepted", size)
+		}
 	}
 }

@@ -193,3 +193,41 @@ func TestPairBody(t *testing.T) {
 		t.Fatalf("unexpected pair body: %+v", pair)
 	}
 }
+
+func TestPairBodyKeyRoundTrip(t *testing.T) {
+	p, err := New(TypePair, Pair{Pair: true, Key: "ABCD1234"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := p.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pair Pair
+	if err := json.Unmarshal(got.Body, &pair); err != nil {
+		t.Fatal(err)
+	}
+	if !pair.Pair || pair.Key != "ABCD1234" {
+		t.Fatalf("unexpected pair body: %+v", pair)
+	}
+}
+
+// A KDE Connect peer knows nothing about the perekat key field: its pair body
+// must still decode, and ours must not require it there.
+func TestPairBodyWithoutKeyIsAccepted(t *testing.T) {
+	p, err := Decode([]byte(`{"id":1,"type":"kdeconnect.pair","body":{"pair":true,"timestamp":1700000000}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pair Pair
+	if err := json.Unmarshal(p.Body, &pair); err != nil {
+		t.Fatal(err)
+	}
+	if !pair.Pair || pair.Timestamp != 1700000000 || pair.Key != "" {
+		t.Fatalf("unexpected pair body: %+v", pair)
+	}
+}

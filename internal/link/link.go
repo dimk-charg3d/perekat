@@ -25,7 +25,6 @@ const (
 	handshakeTimeout = 10 * time.Second
 	maxIdentitySize  = 8 * 1024
 	readBufferSize   = 64 * 1024
-	maxPacketSize    = 32 << 20
 
 	// DefaultPingInterval is how often a peer that understands heartbeats is
 	// probed. DefaultPongTimeout is how long it has to answer before the link
@@ -71,6 +70,9 @@ type Link struct {
 	hmu           sync.Mutex
 	lastPing      time.Time
 	rtt           time.Duration
+	// maxPacket overrides protocol.MaxPacketSize when positive; tests set it
+	// to exercise the boundary with a small limit.
+	maxPacket int
 }
 
 // Done is closed when the link is.
@@ -300,28 +302,11 @@ func (l *Link) Receive() (protocol.Packet, error) {
 }
 
 func (l *Link) receive() (protocol.Packet, error) {
-	var long []byte
-	for {
-		chunk, err := l.r.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			if len(long)+len(chunk) > maxPacketSize {
-				return protocol.Packet{}, errors.New("packet too large")
-			}
-			long = append(long, chunk...)
-			continue
-		}
-		if err != nil {
-			return protocol.Packet{}, err
-		}
-		if long != nil {
-			chunk = append(long, chunk...)
-		}
-		p, err := protocol.Decode(chunk)
-		if err != nil {
-			return protocol.Packet{}, fmt.Errorf("%w: %v", ErrMalformed, err)
-		}
-		return p, nil
+	p, err := protocol.ReadPacket(l.r, l.maxPacket)
+	if errors.Is(err, protocol.ErrInvalidPacket) {
+		return protocol.Packet{}, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
+	return p, err
 }
 
 // handleHeartbeat answers a probe or records the answer to ours.

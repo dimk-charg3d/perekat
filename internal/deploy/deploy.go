@@ -246,22 +246,72 @@ func (r remote) root(script string) (string, error) {
 	return r.run("sudo -S -p '' sh -c "+quoted, strings.NewReader(r.target.Password+"\n"))
 }
 
-// ParseTarget reads [user@]host[:port].
+// ParseTarget reads [user@]host[:port]. An IPv6 host is written in brackets
+// when it carries a port ([::1]:22) and may be written bare otherwise (::1).
 func ParseTarget(s string) (Target, error) {
 	t := Target{User: "root", Port: 22}
+	if s == "" {
+		return t, errors.New("expected [user@]host[:port]")
+	}
 	if user, rest, ok := strings.Cut(s, "@"); ok {
+		if user == "" || strings.Contains(rest, "@") {
+			return t, errors.New("expected [user@]host[:port]")
+		}
 		t.User, s = user, rest
 	}
-	t.Host = s
-	if host, port, ok := strings.Cut(s, ":"); ok {
+	host, port, err := splitHostPort(s)
+	if err != nil {
+		return t, err
+	}
+	t.Host = host
+	if port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil {
 			return t, fmt.Errorf("bad port %q", port)
 		}
-		t.Host, t.Port = host, n
+		if n < 1 || n > 65535 {
+			return t, fmt.Errorf("port %d is outside 1-65535", n)
+		}
+		t.Port = n
 	}
-	if t.Host == "" || t.User == "" {
+	if t.Host == "" {
 		return t, errors.New("expected [user@]host[:port]")
 	}
 	return t, nil
+}
+
+// splitHostPort separates a host from an optional port. Brackets mark an IPv6
+// host; a bare string with more than one colon is an IPv6 address without a
+// port, since an unbracketed IPv6 address cannot carry one unambiguously.
+func splitHostPort(s string) (host, port string, err error) {
+	if strings.HasPrefix(s, "[") {
+		end := strings.IndexByte(s, ']')
+		if end < 0 {
+			return "", "", errors.New("missing ] after an IPv6 address")
+		}
+		host, rest := s[1:end], s[end+1:]
+		switch {
+		case rest == "":
+			return host, "", nil
+		case strings.HasPrefix(rest, ":"):
+			return host, rest[1:], nil
+		default:
+			return "", "", fmt.Errorf("unexpected %q after the IPv6 address", rest)
+		}
+	}
+	switch strings.Count(s, ":") {
+	case 0:
+		return s, "", nil
+	case 1:
+		host, port, _ = strings.Cut(s, ":")
+		if port == "" {
+			return "", "", errors.New("missing port after :")
+		}
+		return host, port, nil
+	default:
+		if net.ParseIP(s) == nil {
+			return "", "", fmt.Errorf("bad host %q: write an IPv6 address in brackets to add a port", s)
+		}
+		return s, "", nil
+	}
 }

@@ -2,6 +2,7 @@ package trust
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -98,7 +99,36 @@ func TestAddGetListRemovePersist(t *testing.T) {
 	}
 }
 
-func TestAddReplacesExisting(t *testing.T) {
+func TestAddRefusesDifferentCertificate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trust.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(Entry{ID: "dev1", Name: "old", Cert: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(Entry{ID: "dev1", Name: "new", Cert: []byte{2}}); !errors.Is(err, ErrCertMismatch) {
+		t.Fatalf("Add with a different certificate = %v, want ErrCertMismatch", err)
+	}
+	got, _ := s.Get("dev1")
+	if got.Name != "old" || string(got.Cert) != string([]byte{1}) {
+		t.Fatalf("Get = %+v, want the original entry untouched", got)
+	}
+	// A deliberate re-pair removes the old entry first.
+	if err := s.Remove("dev1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(Entry{ID: "dev1", Name: "new", Cert: []byte{2}}); err != nil {
+		t.Fatalf("Add after Remove: %v", err)
+	}
+	got, _ = s.Get("dev1")
+	if got.Name != "new" || string(got.Cert) != string([]byte{2}) {
+		t.Fatalf("Get = %+v, want the replacement", got)
+	}
+}
+
+func TestAddUpdatesMetadataOfTheSameCertificate(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "trust.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -106,15 +136,12 @@ func TestAddReplacesExisting(t *testing.T) {
 	if err := s.Add(Entry{ID: "dev1", Name: "old", Cert: []byte{1}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Add(Entry{ID: "dev1", Name: "new", Cert: []byte{2}}); err != nil {
-		t.Fatal(err)
-	}
-	if list := s.List(); len(list) != 1 {
-		t.Fatalf("List() has %d entries, want 1", len(list))
+	if err := s.Add(Entry{ID: "dev1", Name: "new", Cert: []byte{1}}); err != nil {
+		t.Fatalf("Add with the same certificate: %v", err)
 	}
 	got, _ := s.Get("dev1")
-	if got.Name != "new" || string(got.Cert) != string([]byte{2}) {
-		t.Fatalf("Get = %+v, want the replacement", got)
+	if got.Name != "new" {
+		t.Fatalf("Get = %+v, want the updated name", got)
 	}
 }
 

@@ -68,9 +68,17 @@ func (s *Store) Matches(id string, cert []byte) bool {
 	return ok && bytes.Equal(e.Cert, cert)
 }
 
+// ErrCertMismatch is returned when a device id is already paired with another
+// certificate. Replacing it silently would hand the device to whoever holds
+// the new key; a deliberate re-pair removes the entry first.
+var ErrCertMismatch = errors.New("device is already paired with a different certificate")
+
 func (s *Store) Add(e Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old, ok := s.entries[e.ID]; ok && !bytes.Equal(old.Cert, e.Cert) {
+		return ErrCertMismatch
+	}
 	s.entries[e.ID] = e
 	return s.save()
 }

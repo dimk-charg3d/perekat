@@ -36,7 +36,7 @@ function httpApi() {
       const [self, devices, transfers, relay, notes] = await Promise.all([call("GET", "/self"), call("GET", "/devices"), call("GET", "/transfers"), call("GET", "/relay"), call("GET", "/notifications")]);
       return { self, devices, transfers, relay, notes };
     },
-    Pair: (id) => call("POST", "/pair" + of(id)),
+    Pair: (id, key) => call("POST", "/pair" + of(id) + (key ? "&key=" + encodeURIComponent(key) : "")),
     Unpair: (id) => call("POST", "/unpair" + of(id)),
     Remote: (id) => call("POST", "/remote" + of(id)),
     RemoteOff: () => call("POST", "/remote/off"),

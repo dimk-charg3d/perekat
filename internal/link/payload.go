@@ -10,6 +10,8 @@ import (
 	"net"
 	"strconv"
 	"time"
+
+	"github.com/charg3d/perekat/internal/protocol"
 )
 
 // Payloads travel over their own connection. On a direct link the sender
@@ -76,6 +78,9 @@ func (c Config) SendPayload(l *Link, wait func() (net.Conn, error), src io.Reade
 
 // FetchPayload downloads size bytes of the transfer id that the peer of l offers.
 func (c Config) FetchPayload(ctx context.Context, l *Link, id int, dst io.Writer, size int64) error {
+	if err := checkPayloadSize(size); err != nil {
+		return err
+	}
 	conn, err := l.Payload.Open(ctx, id)
 	if err != nil {
 		return err
@@ -91,6 +96,19 @@ func (c Config) FetchPayload(ctx context.Context, l *Link, id int, dst io.Writer
 	}
 	_, err = io.CopyN(dst, tc, size)
 	return err
+}
+
+// checkPayloadSize refuses a size that a peer declared but that cannot be a
+// real payload: negative values break the byte count, and anything above the
+// protocol ceiling is not trusted for buffers or arithmetic.
+func checkPayloadSize(size int64) error {
+	if size < 0 {
+		return fmt.Errorf("payload size %d is negative", size)
+	}
+	if size > protocol.MaxPayloadSize {
+		return fmt.Errorf("payload size %d is above the %d byte limit", size, int64(protocol.MaxPayloadSize))
+	}
+	return nil
 }
 
 // handshakeWith completes TLS and checks that the other end holds the same

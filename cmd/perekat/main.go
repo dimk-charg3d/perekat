@@ -39,7 +39,7 @@ Usage:
   perekat devices           list connected and paired devices
   perekat doctor            check the daemon, socket, network, relay and peers
   perekat refresh           look for devices again
-  perekat pair <device>     ask a device to pair, or accept its request
+  perekat pair <device> [key]   ask a device to pair, or accept its request with the key both show
   perekat unpair <device>   forget a device, or refuse its request
   perekat remote <device>   toggle remote control: this mouse moves that device's pointer
   perekat remote off        give the mouse back to this machine
@@ -88,8 +88,12 @@ func main() {
 		err = doctor()
 	case cmd == "refresh" && len(args) == 0:
 		err = withClient(func(c *ipc.Client) error { return c.Refresh() })
-	case cmd == "pair" && len(args) == 1:
-		err = pair(args[0])
+	case cmd == "pair" && (len(args) == 1 || len(args) == 2):
+		key := ""
+		if len(args) == 2 {
+			key = args[1]
+		}
+		err = pair(args[0], key)
 	case cmd == "unpair" && len(args) == 1:
 		err = unpair(args[0])
 	case cmd == "remote" && len(args) == 1:
@@ -382,12 +386,12 @@ func status(d core.DeviceInfo) string {
 	}
 }
 
-func pair(device string) error {
+func pair(device, key string) error {
 	client, err := ipc.NewClient()
 	if err != nil {
 		return err
 	}
-	d, err := client.Pair(device)
+	d, err := client.Pair(device, key)
 	if err != nil {
 		return err
 	}
