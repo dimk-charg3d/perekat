@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,6 +31,8 @@ type fakeDaemon struct {
 	png      []byte
 	err      error
 	decision agentpolicy.Decision
+	// auth, when set, is the real policy the tool asks, such as a Broker.
+	auth func(context.Context, agentpolicy.Request) (agentpolicy.Result, error)
 
 	gotMaxBytes   int64
 	gotOffset     int64
@@ -42,8 +45,11 @@ type fakeDaemon struct {
 	ran           string
 }
 
-func (f *fakeDaemon) Authorize(_ context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
+func (f *fakeDaemon) Authorize(ctx context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
 	f.lastRequest = req
+	if f.auth != nil {
+		return f.auth(ctx, req)
+	}
 	d := f.decision
 	if d == "" {
 		d = agentpolicy.Allow
@@ -316,6 +322,45 @@ func TestClipboardGetSkipsSensitive(t *testing.T) {
 	_, out, _ = New(f).clipboardGet(context.Background(), nil, noInput{})
 	if out.Found {
 		t.Fatalf("a sensitive clip was returned: %+v", out)
+	}
+}
+
+func TestAuthorizeResolvesDevices(t *testing.T) {
+	root := t.TempDir()
+	broker := agentpolicy.New(agentpolicy.Config{
+		Profile: agentpolicy.ProfileReadOnly,
+		Roots:   []string{root},
+		Paired:  func(id string) bool { return id == "d1" },
+	})
+	f := &fakeDaemon{
+		devices: []Device{{ID: "d1", Name: "Laptop"}},
+		auth:    broker.AuthorizeResult,
+	}
+	s := New(f)
+	file := filepath.Join(root, "a.txt")
+
+	// A name stands for its device: the tools document "the device id or name".
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "Laptop", Path: file}); err != nil {
+		t.Fatalf("a device name was not authorized: %v", err)
+	}
+	if f.lastRequest.DeviceID != "d1" {
+		t.Fatalf("device id = %q, want d1", f.lastRequest.DeviceID)
+	}
+	// This device itself is not in the trust store; it is the broker's own.
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "self", Path: file}); err != nil {
+		t.Fatalf("this device was not authorized: %v", err)
+	}
+	if f.lastRequest.DeviceID != "" {
+		t.Fatalf("device id = %q, want empty for this device", f.lastRequest.DeviceID)
+	}
+	// An unknown name stays denied.
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "Ghost", Path: file}); err == nil {
+		t.Fatal("an unknown device was authorized")
+	}
+	// Two devices with one name cannot be told apart: deny.
+	f.devices = []Device{{ID: "d1", Name: "Same"}, {ID: "d2", Name: "Same"}}
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "Same", Path: file}); err == nil {
+		t.Fatal("an ambiguous device name was authorized")
 	}
 }
 

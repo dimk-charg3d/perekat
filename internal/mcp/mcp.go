@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -135,7 +136,7 @@ func (s *Server) Run(ctx context.Context) error {
 // are hints a client may ignore.
 func (s *Server) authorize(ctx context.Context, tool string, action agentpolicy.Action, device, path string) error {
 	res, err := s.daemon.Authorize(ctx, agentpolicy.Request{
-		Tool: tool, Action: action, DeviceID: device, Path: path,
+		Tool: tool, Action: action, DeviceID: s.policyDevice(ctx, device), Path: path,
 	})
 	if err != nil {
 		return fmt.Errorf("not authorized: %w", err)
@@ -147,6 +148,35 @@ func (s *Server) authorize(ctx context.Context, tool string, action agentpolicy.
 		return errors.New("not authorized")
 	}
 	return nil
+}
+
+// policyDevice is what the broker checks for a tool's device argument: this
+// device is no device at all (the broker is its own), and a unique device name
+// becomes its id. An unknown or ambiguous name is left as it is, so the
+// broker denies it.
+func (s *Server) policyDevice(ctx context.Context, device string) string {
+	if device == "" || device == "self" {
+		return ""
+	}
+	devices, err := s.daemon.Devices(ctx)
+	if err != nil {
+		return device
+	}
+	match := ""
+	count := 0
+	for _, d := range devices {
+		if d.ID == device {
+			return device
+		}
+		if strings.EqualFold(d.Name, device) {
+			count++
+			match = d.ID
+		}
+	}
+	if count == 1 {
+		return match
+	}
+	return device
 }
 
 // readOnly and writeTool are the annotations of the tools.
