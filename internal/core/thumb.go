@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/charg3d/perekat/internal/vfs"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -45,7 +46,7 @@ func (c *Core) thumbnail(path string, size int) ([]byte, error) {
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, plain(err)
+		return nil, vfs.Plain(err)
 	}
 	key := fmt.Sprintf("%s|%d|%d|%d", path, info.ModTime().UnixNano(), info.Size(), size)
 	thumbs.mu.Lock()
@@ -63,7 +64,7 @@ func (c *Core) thumbnail(path string, size int) ([]byte, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, plain(err)
+		return nil, vfs.Plain(err)
 	}
 	defer f.Close()
 	config, _, err := image.DecodeConfig(f)

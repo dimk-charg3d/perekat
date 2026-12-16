@@ -66,7 +66,7 @@ func (c *Core) CreateShare(name string) (Share, error) {
 		}
 	}
 	if err := os.MkdirAll(share.Path, 0o755); err != nil {
-		return Share{}, plain(err)
+		return Share{}, vfs.Plain(err)
 	}
 	c.settingsMu.Lock()
 	c.stored.Shares = append(c.stored.Shares, share)

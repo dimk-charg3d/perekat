@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/charg3d/perekat/internal/vfs"
 	"html"
 	"io"
 	"os"
@@ -367,7 +368,7 @@ func archiveEntries(path string) ([]FSEntry, bool, error) {
 	case strings.HasSuffix(lower, ".tar"), strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, false, plain(err)
+			return nil, false, vfs.Plain(err)
 		}
 		defer f.Close()
 		var r io.Reader = f

@@ -3,48 +3,12 @@ package core
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"image"
 	"image/color"
 	"os"
 	"path/filepath"
 	"testing"
 )
-
-func TestUniquePath(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "x.txt")
-	if got := uniquePath(path); got != path {
-		t.Fatalf("uniquePath of a free name = %q", got)
-	}
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	first := uniquePath(path)
-	if first != filepath.Join(dir, "x (1).txt") {
-		t.Fatalf("first duplicate = %q", first)
-	}
-	if err := os.WriteFile(first, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if second := uniquePath(path); second != filepath.Join(dir, "x (2).txt") {
-		t.Fatalf("second duplicate = %q", second)
-	}
-}
-
-func TestJoinPath(t *testing.T) {
-	cases := []struct{ dir, name, want string }{
-		{"/home/u", "f", "/home/u/f"},
-		{"/home/u/", "f", "/home/u/f"},
-		{`C:\Users\u`, "f", `C:\Users\u\f`},
-		{`C:\Users\u\`, "f", `C:\Users\u\f`},
-	}
-	for _, c := range cases {
-		if got := joinPath(c.dir, c.name); got != c.want {
-			t.Errorf("joinPath(%q, %q) = %q, want %q", c.dir, c.name, got, c.want)
-		}
-	}
-}
 
 func TestColumnAndDigits(t *testing.T) {
 	for ref, want := range map[string]int{"A1": 0, "B2": 1, "Z": 25, "AA10": 26, "AB12": 27, "": -1, "12": -1} {
@@ -89,69 +53,6 @@ func TestMirrorKey(t *testing.T) {
 	}
 	if want := "file.bin|5|"; len(key) <= len(want) || key[:len(want)] != want {
 		t.Fatalf("mirrorKey = %q", key)
-	}
-}
-
-func TestPlain(t *testing.T) {
-	missing := &os.PathError{Op: "open", Path: "/x", Err: os.ErrNotExist}
-	if got := plain(missing); !errors.Is(got, os.ErrNotExist) {
-		t.Fatalf("plain(path error) = %v", got)
-	}
-	if got := plain(&os.LinkError{Op: "rename", Old: "a", New: "b", Err: os.ErrPermission}); !errors.Is(got, os.ErrPermission) {
-		t.Fatalf("plain(link error) = %v", got)
-	}
-	other := errors.New("other")
-	if got := plain(other); got != other {
-		t.Fatalf("plain(other) = %v", got)
-	}
-}
-
-func TestMoveToAndCopyTree(t *testing.T) {
-	dir := t.TempDir()
-	from := filepath.Join(dir, "from.txt")
-	if err := os.WriteFile(from, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := moveTo(from, from); err != nil {
-		t.Fatalf("moving a path onto itself: %v", err)
-	}
-	if err := moveTo(from, filepath.Join(dir, "missing-dir", "to.txt")); err == nil {
-		t.Fatal("moving into a missing folder should fail")
-	}
-	to := filepath.Join(dir, "to.txt")
-	if err := moveTo(from, to); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(from); !os.IsNotExist(err) {
-		t.Fatal("the source should be gone after moving")
-	}
-	if err := moveTo(to, to); err != nil {
-		t.Fatalf("moving a path onto itself: %v", err)
-	}
-
-	// copyTree carries a whole folder, links included.
-	src := filepath.Join(dir, "src")
-	if err := os.MkdirAll(filepath.Join(src, "inner"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "inner", "f.txt"), []byte("hello"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("inner/f.txt", filepath.Join(src, "link")); err != nil {
-		t.Fatal(err)
-	}
-	dst := filepath.Join(dir, "dst")
-	if err := copyTree(src, dst); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(filepath.Join(dst, "inner", "f.txt")); err != nil || string(data) != "hello" {
-		t.Fatalf("copied file = %q, %v", data, err)
-	}
-	if target, err := os.Readlink(filepath.Join(dst, "link")); err != nil || target != "inner/f.txt" {
-		t.Fatalf("copied link = %q, %v", target, err)
-	}
-	if err := copyTree(filepath.Join(dir, "missing"), filepath.Join(dir, "x")); err == nil {
-		t.Fatal("copying a missing path should fail")
 	}
 }
 

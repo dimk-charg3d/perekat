@@ -3,9 +3,7 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,90 +25,6 @@ func (c *Core) deviceName(query string) (id, name string) {
 		return l.Peer.DeviceID, l.Peer.DeviceName
 	}
 	return query, query
-}
-
-// Limits on a folder tree that another device described. The listing is
-// untrusted input: without caps a malicious peer can make the daemon recurse
-// forever or allocate without bound.
-const (
-	pasteMaxDepth = 64
-	pasteMaxItems = 100000
-)
-
-// safeEntryName reports whether name is a plain file name that can be joined
-// under a folder without changing it.
-func safeEntryName(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 255 {
-		return false
-	}
-	return !strings.ContainsAny(name, "/\\\x00")
-}
-
-// pasteItem is one entry of a tree being copied, with its path relative to
-// the copied folder.
-type pasteItem struct {
-	entry FSEntry
-	rel   []string
-}
-
-// collectPasteTree walks a folder as the other device listed it. Every name
-// must be a plain name, and the tree must not repeat, get too deep or hold
-// too many items.
-func collectPasteTree(root FSEntry, list func(path string) ([]FSEntry, error)) ([]pasteItem, int64, error) {
-	var items []pasteItem
-	var total int64
-	seen := map[string]bool{}
-	var walk func(e FSEntry, rel []string, depth int) error
-	walk = func(e FSEntry, rel []string, depth int) error {
-		if depth > pasteMaxDepth {
-			return errors.New("the folder is too deep")
-		}
-		if len(items) >= pasteMaxItems {
-			return errors.New("the folder holds too many files")
-		}
-		if e.Size > 0 {
-			if total > math.MaxInt64-e.Size {
-				total = math.MaxInt64
-			} else {
-				total += e.Size
-			}
-		}
-		items = append(items, pasteItem{entry: e, rel: rel})
-		if !e.Dir {
-			return nil
-		}
-		if seen[e.Path] {
-			return errors.New("the folder listing repeats itself")
-		}
-		seen[e.Path] = true
-		entries, err := list(e.Path)
-		if err != nil {
-			return err
-		}
-		for _, child := range entries {
-			if !safeEntryName(child.Name) {
-				return fmt.Errorf("the device sent an unsafe file name %q", child.Name)
-			}
-			if err := walk(child, append(append([]string{}, rel...), child.Name), depth+1); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := walk(root, nil, 0); err != nil {
-		return nil, 0, err
-	}
-	return items, total, nil
-}
-
-// joinPath joins a folder and a name the way the device that owns the folder
-// writes its paths.
-func joinPath(dir, name string) string {
-	sep := "/"
-	if strings.Contains(dir, `\`) && !strings.Contains(dir, "/") {
-		sep = `\`
-	}
-	return strings.TrimRight(dir, sep) + sep + name
 }
 
 // FSPaste copies files and folders into a folder, on the same device or on
@@ -148,7 +62,7 @@ func (c *Core) FSPaste(src string, paths []string, dst, dstDir string, move bool
 
 func (c *Core) pasteOne(src, path, dst, dstDir string, move bool, id, device string) {
 	title := filepath.Base(strings.ReplaceAll(path, `\`, "/"))
-	if !safeEntryName(title) {
+	if !vfs.SafeEntryName(title) {
 		t := c.startTransferFor(id, device, "files", 0, dst == SelfDevice)
 		c.finishTransfer(t, "", errors.New("not a valid name"))
 		return
@@ -174,7 +88,7 @@ func (c *Core) pasteOne(src, path, dst, dstDir string, move bool, id, device str
 	// A folder is walked first, so the progress has a total to show. The
 	// listing comes from another device and is treated as untrusted.
 	t := c.startTransferFor(id, device, title, 0, dst == SelfDevice)
-	items, total, err := collectPasteTree(*stat.Entry, func(path string) ([]FSEntry, error) {
+	items, total, err := vfs.CollectPasteTree(context.Background(), *stat.Entry, func(path string) ([]FSEntry, error) {
 		list, err := c.FS(src, FSRequest{Op: "list", Path: path})
 		return list.Entries, err
 	})
@@ -191,16 +105,16 @@ func (c *Core) pasteOne(src, path, dst, dstDir string, move bool, id, device str
 	err = func() error {
 		for _, it := range items {
 			target := top
-			for _, part := range it.rel {
-				target = joinPath(target, part)
+			for _, part := range it.Rel {
+				target = vfs.Join(target, part)
 			}
 			op := "create"
-			if it.entry.Dir {
+			if it.Entry.Dir {
 				op = "mkdir"
 			}
 			req := FSRequest{Op: op, Path: target, Unique: top == ""}
 			if top == "" {
-				req.Path = joinPath(dstDir, title)
+				req.Path = vfs.Join(dstDir, title)
 			}
 			made, err := c.FS(dst, req)
 			if err != nil {
@@ -209,10 +123,10 @@ func (c *Core) pasteOne(src, path, dst, dstDir string, move bool, id, device str
 			if top == "" {
 				top = made.Path
 			}
-			if it.entry.Dir {
+			if it.Entry.Dir {
 				continue
 			}
-			if err := c.copyContent(src, it.entry.Path, dst, made.Path, t); err != nil {
+			if err := c.copyContent(src, it.Entry.Path, dst, made.Path, t); err != nil {
 				return err
 			}
 		}
@@ -246,7 +160,7 @@ func (c *Core) offerFile(l *link.Link, path string) (FSResult, error) {
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return FSResult{}, plain(err)
+		return FSResult{}, vfs.Plain(err)
 	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
@@ -274,7 +188,7 @@ func (c *Core) acceptFile(l *link.Link, path string, port int, size int64) error
 	}
 	f, err := vfs.OpenNoFollow(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
-		return plain(err)
+		return vfs.Plain(err)
 	}
 	err = c.links.FetchPayload(context.Background(), l, port, f, size)
 	if cerr := f.Close(); err == nil {
@@ -379,7 +293,7 @@ func (c *Core) copyContent(src, from, dst, to string, t *transfer) error {
 func (c *Core) FSUpload(dst, dir, name string, size int64, r io.Reader) error {
 	id, device := c.deviceName(dst)
 	t := c.startTransferFor(id, device, safeName(name), size, false)
-	made, err := c.FS(dst, FSRequest{Op: "create", Path: joinPath(dir, safeName(name)), Unique: true})
+	made, err := c.FS(dst, FSRequest{Op: "create", Path: vfs.Join(dir, safeName(name)), Unique: true})
 	if err == nil {
 		buf := make([]byte, fsChunk)
 		for offset := int64(0); err == nil; {
