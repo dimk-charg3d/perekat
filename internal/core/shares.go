@@ -8,6 +8,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/vfs"
 )
 
 // Network folders: ordinary folders on a computer that every paired device
@@ -43,7 +44,7 @@ func (c *Core) Shares() []Share {
 
 func (c *Core) inShare(path string) bool {
 	for _, share := range c.Shares() {
-		if contained(path, share.Path) {
+		if vfs.Contained(path, share.Path) {
 			return true
 		}
 	}
@@ -65,7 +66,7 @@ func (c *Core) CreateShare(name string) (Share, error) {
 		}
 	}
 	if err := os.MkdirAll(share.Path, 0o755); err != nil {
-		return Share{}, plain(err)
+		return Share{}, vfs.Plain(err)
 	}
 	c.settingsMu.Lock()
 	c.stored.Shares = append(c.stored.Shares, share)

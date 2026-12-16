@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/charg3d/perekat/internal/vfs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +82,7 @@ func convertToPDF(path string) (string, error) {
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", plain(err)
+		return "", vfs.Plain(err)
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", path, info.Size(), info.ModTime().UnixNano())))
 	dir := filepath.Join(previewDir(), hex.EncodeToString(sum[:8]))
@@ -149,7 +150,7 @@ func (c *Core) FSPreview(query, path string) (Preview, error) {
 				continue
 			}
 			sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%d", query, path, stat.Entry.Size, stat.Entry.Modified)))
-			source = joinPath(dir.Path, hex.EncodeToString(sum[:8])+strings.ToLower(filepath.Ext(stat.Entry.Name)))
+			source = vfs.Join(dir.Path, hex.EncodeToString(sum[:8])+strings.ToLower(filepath.Ext(stat.Entry.Name)))
 			have, err := c.FS(conv, FSRequest{Op: "stat", Path: source})
 			if err != nil || have.Entry == nil || have.Entry.Size != stat.Entry.Size {
 				if _, err := c.FS(conv, FSRequest{Op: "create", Path: source}); err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/phonehost"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/vfs"
 )
 
 // Clipboard: every local change goes to all paired devices, and their changes
@@ -114,7 +115,7 @@ func (c *Core) handleClipImage(l *link.Link, p protocol.Packet) {
 	// A device that cannot hold a picture in its clipboard keeps it as a file.
 	dir := c.downloadDir()
 	os.MkdirAll(dir, 0o755)
-	path := uniquePath(filepath.Join(dir, "Буфер "+time.Now().Format("2006-01-02 15.04.05")+".png"))
+	path := vfs.UniquePath(filepath.Join(dir, "Буфер "+time.Now().Format("2006-01-02 15.04.05")+".png"))
 	if os.WriteFile(path, body.PNG, 0o644) == nil {
 		desktop.Notify("Картинка от "+l.Peer.DeviceName, path)
 	}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,35 +16,6 @@ func shareOnly(t *testing.T, c *Core, share string) {
 	c.stored.FileAccessOff = true
 	c.stored.Shares = []Share{{Name: "shared", Path: share}}
 	c.settingsMu.Unlock()
-}
-
-func TestResolvePathRejectsBadInput(t *testing.T) {
-	cases := []string{"relative/path", "a", "a\x00b"}
-	for _, in := range cases {
-		if got, err := resolvePath(in); err == nil {
-			t.Errorf("resolvePath(%q) = %q, want an error", in, got)
-		}
-	}
-}
-
-func TestResolvePathFollowsSymlink(t *testing.T) {
-	base := t.TempDir()
-	real := filepath.Join(base, "real")
-	if err := os.Mkdir(real, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(base, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	got, err := resolvePath(filepath.Join(link, "child", "file.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(real, "child", "file.txt")
-	if got != want {
-		t.Fatalf("resolvePath = %q, want %q", got, want)
-	}
 }
 
 func TestServeFSDeniesSymlinkEscape(t *testing.T) {
@@ -62,7 +34,7 @@ func TestServeFSDeniesSymlinkEscape(t *testing.T) {
 	shareOnly(t, c, share)
 
 	// Positive control: a plain file inside the share is readable.
-	res, err := c.serveFS(nil, FSRequest{Op: "read", Path: filepath.Join(share, "ok.txt")}, false)
+	res, err := c.serveFS(context.Background(), nil, FSRequest{Op: "read", Path: filepath.Join(share, "ok.txt")}, false)
 	if err != nil {
 		t.Fatalf("read inside share: %v", err)
 	}
@@ -71,7 +43,7 @@ func TestServeFSDeniesSymlinkEscape(t *testing.T) {
 	}
 
 	// A symlink inside the share must not reach outside it.
-	res, err = c.serveFS(nil, FSRequest{Op: "read", Path: filepath.Join(share, "link", "secret.txt")}, false)
+	res, err = c.serveFS(context.Background(), nil, FSRequest{Op: "read", Path: filepath.Join(share, "link", "secret.txt")}, false)
 	if err == nil {
 		t.Fatalf("read through symlink succeeded: %q", res.Data)
 	}
@@ -95,7 +67,7 @@ func TestServeFSDeniesDestructiveThroughSymlink(t *testing.T) {
 	}
 	shareOnly(t, c, share)
 
-	if _, err := c.serveFS(nil, FSRequest{Op: "purge", Path: filepath.Join(share, "link", "victim")}, false); err == nil {
+	if _, err := c.serveFS(context.Background(), nil, FSRequest{Op: "purge", Path: filepath.Join(share, "link", "victim")}, false); err == nil {
 		t.Error("purge through symlink succeeded, want an error")
 	}
 	if _, err := os.Stat(filepath.Join(victim, "keep.txt")); err != nil {
@@ -106,7 +78,7 @@ func TestServeFSDeniesDestructiveThroughSymlink(t *testing.T) {
 func TestServeFSShareCreateRequiresFileAccess(t *testing.T) {
 	c := newTestCore(t)
 	shareOnly(t, c, t.TempDir())
-	if _, err := c.serveFS(nil, FSRequest{Op: "share.create", To: "from-a-peer"}, false); err == nil {
+	if _, err := c.serveFS(context.Background(), nil, FSRequest{Op: "share.create", To: "from-a-peer"}, false); err == nil {
 		t.Error("a peer with file access off created a share, want an error")
 	}
 }

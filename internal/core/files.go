@@ -1,42 +1,43 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/vfs"
 )
 
 // File browsing: a paired perekat device may list, read and change files
 // here. The whole file system the user can reach is open to it, unless file
 // access is switched off in the settings; network folders stay open always.
+// Every path goes through internal/vfs, which is the only place that decides
+// what may be touched.
 
 const (
 	fsTimeout = 20 * time.Second
 	// fsLongTimeout is for operations that work through whole folders.
 	fsLongTimeout = 30 * time.Minute
-	// fsMaxEntries keeps the listing of a huge folder to a sane size.
-	fsMaxEntries = 5000
 	// fsDrives is the path that stands for the list of drives on Windows.
-	fsDrives = "/"
+	fsDrives = vfs.Drives
 	// fsChunk is the most file content one packet carries.
-	fsChunk = 512 * 1024
+	fsChunk = vfs.DefaultChunk
 
 	// SelfDevice names this device where a device is expected, so the same
 	// calls work on local files.
 	SelfDevice = "self"
 )
+
+// FSEntry is one file or folder in a listing.
+type FSEntry = vfs.Entry
 
 // FSRequest asks a device to do something with its files.
 type FSRequest struct {
@@ -63,17 +64,6 @@ type FSRequest struct {
 	// Unique makes mkdir and create pick a free name instead of failing or
 	// replacing what is there.
 	Unique bool `json:"unique,omitempty"`
-}
-
-// FSEntry is one file or folder in a listing.
-type FSEntry struct {
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	Dir      bool   `json:"dir"`
-	Size     int64  `json:"size"`
-	Modified int64  `json:"modified"`
-	// Kind tells well-known folders apart: home, downloads, pictures and so on.
-	Kind string `json:"kind,omitempty"`
 }
 
 // FSResult is the answer to an FSRequest.
@@ -103,7 +93,7 @@ type FSResult struct {
 // SelfDevice, and waits for the answer.
 func (c *Core) FS(query string, req FSRequest) (FSResult, error) {
 	if query == SelfDevice {
-		res, err := c.serveFS(nil, req, true)
+		res, err := c.serveFS(context.Background(), nil, req, true)
 		if res.Entries == nil {
 			res.Entries = []FSEntry{}
 		}
@@ -179,7 +169,18 @@ func (c *Core) handleFSRequest(l *link.Link, p protocol.Packet) {
 	}
 	// Listing a slow disk must not hold up the other packets of this link.
 	go func() {
-		res, err := c.serveFS(l, req, false)
+		// A request of a device that goes away is of no use to anybody:
+		// long work on a tree stops when the link closes.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			select {
+			case <-l.Done():
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		res, err := c.serveFS(ctx, l, req, false)
 		res.ID = req.ID
 		if err != nil {
 			res = FSResult{ID: req.ID, Error: err.Error()}
@@ -193,23 +194,28 @@ func (c *Core) handleFSRequest(l *link.Link, p protocol.Packet) {
 
 // serveFS carries out a request. trusted marks the requests of this device's
 // own user, which no setting restricts.
-func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, error) {
+func (c *Core) serveFS(ctx context.Context, l *link.Link, req FSRequest, trusted bool) (FSResult, error) {
 	from := ""
 	if l != nil {
 		from = l.Peer.DeviceName
 	}
 	// File access can be switched off for everybody or for one device.
 	open := trusted || (c.fileAccess() && (l == nil || !c.peerSync(l.Peer.DeviceID).FileAccessOff))
-	allowed := func(path string) bool {
-		return open || c.inShare(path) || contained(path, previewDir())
+	svc := &vfs.Service{
+		Allow: func(path string) bool {
+			return open || c.inShare(path) || vfs.Contained(path, previewDir())
+		},
+		Protected: c.protected,
+		Skip:      func(path string) bool { return path == NetDir() },
+		Log:       c.log,
 	}
-	denied := errors.New("file access is switched off on that device")
+	denied := vfs.ErrDenied
 
 	switch req.Op {
 	case "places":
 		res := FSResult{Shares: c.Shares()}
 		if open {
-			res.Entries = places()
+			res.Entries = vfs.Places()
 		}
 		return res, nil
 	case "preview.dir":
@@ -233,39 +239,29 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 			if !open {
 				return FSResult{}, denied
 			}
-			return listDir(req.Path)
+			res, err := svc.ListAny(ctx, req.Path)
+			return fsResult(res), err
 		}
 	}
 
-	path, err := resolvePath(req.Path)
+	path, err := svc.Resolve(req.Path)
 	if err != nil {
 		return FSResult{}, err
 	}
-	if !allowed(path) {
-		return FSResult{}, denied
-	}
 	// resolveAllowed validates a second path of the same request (a
 	// destination, a packed file) against the same policy.
-	resolveAllowed := func(p string) (string, error) {
-		resolved, err := resolvePath(p)
-		if err != nil {
-			return "", err
-		}
-		if !allowed(resolved) {
-			return "", denied
-		}
-		return resolved, nil
-	}
+	resolveAllowed := svc.Resolve
 
 	// What only looks at files.
 	switch req.Op {
 	case "list":
-		return listDir(path)
+		res, err := svc.List(ctx, req.Path)
+		return fsResult(res), err
 	case "stat":
-		entry, err := statEntry(path)
+		entry, err := svc.Stat(ctx, path)
 		return FSResult{Entry: entry}, err
 	case "read":
-		data, err := readChunk(path, req.Offset, req.Length)
+		data, err := svc.Read(ctx, path, req.Offset, req.Length)
 		return FSResult{Data: data}, err
 	case "send":
 		return c.offerFile(l, path)
@@ -273,9 +269,11 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 		data, err := c.thumbnail(path, req.Length)
 		return FSResult{Data: data}, err
 	case "search":
-		return searchFiles(path, req.To)
+		res, err := svc.Search(ctx, path, req.To)
+		return fsResult(res), err
 	case "props":
-		return properties(path)
+		res, err := svc.Props(ctx, path)
+		return fsResult(res), err
 	case "zip":
 		paths := make([]string, 0, len(req.Paths))
 		for _, p := range req.Paths {
@@ -285,14 +283,14 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 			}
 			paths = append(paths, resolved)
 		}
-		made, err := packZip(paths, path)
+		made, err := svc.Zip(ctx, paths, path)
 		return FSResult{Path: made}, err
 	case "unzip":
 		to, err := resolveAllowed(req.To)
 		if err != nil {
 			return FSResult{}, denied
 		}
-		made, err := unpack(path, to)
+		made, err := svc.Unzip(ctx, path, to)
 		return FSResult{Path: made}, err
 	case "extract":
 		data, err := extractHTML(path)
@@ -307,106 +305,62 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 
 	// What makes something new.
 	switch req.Op {
-	case "mkdir", "create":
-		if req.Unique {
-			path = uniquePath(path)
-		}
-		var err error
-		if req.Op == "mkdir" {
-			err = os.Mkdir(path, 0o755)
-		} else {
-			flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-			if req.Unique {
-				flags |= os.O_EXCL
-			}
-			var f *os.File
-			if f, err = openNoFollow(path, flags, 0o644); err == nil {
-				err = f.Close()
-			}
-		}
-		return FSResult{Path: path}, plain(err)
+	case "mkdir":
+		made, err := svc.Mkdir(ctx, req.Path, req.Unique)
+		return FSResult{Path: made}, err
+	case "create":
+		made, err := svc.Create(ctx, req.Path, req.Unique)
+		return FSResult{Path: made}, err
 	}
 
 	// The rest changes something that must be there.
 	if _, err := os.Lstat(path); err != nil {
-		return FSResult{}, plain(err)
+		return FSResult{}, vfs.Plain(err)
 	}
 	switch req.Op {
 	case "write":
-		f, err := openNoFollow(path, os.O_WRONLY, 0)
-		if err != nil {
-			return FSResult{}, plain(err)
-		}
-		_, err = f.WriteAt(req.Data, req.Offset)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		return FSResult{}, plain(err)
+		return FSResult{}, svc.Write(ctx, path, req.Data, req.Offset)
 	case "truncate":
-		f, err := openNoFollow(path, os.O_WRONLY, 0)
-		if err != nil {
-			return FSResult{}, plain(err)
-		}
-		err = f.Truncate(req.Size)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		return FSResult{}, plain(err)
+		return FSResult{}, svc.Truncate(ctx, path, req.Size)
 	case "recv":
 		return FSResult{}, c.acceptFile(l, path, req.Port, req.Size)
 	case "copy":
-		to, err := resolveAllowed(req.To)
-		if err != nil {
-			return FSResult{}, errors.New("not a folder that can be copied to")
-		}
-		dst := uniquePath(filepath.Join(to, filepath.Base(path)))
-		if within(dst, path) {
-			return FSResult{}, errors.New("a folder cannot be copied into itself")
-		}
-		if err := copyTree(path, dst); err != nil {
-			os.RemoveAll(dst)
-			return FSResult{}, plain(err)
-		}
-		return FSResult{Path: dst}, nil
+		dst, err := svc.Copy(ctx, path, req.To)
+		return FSResult{Path: dst}, err
 	}
 
-	if c.protected(path) {
-		return FSResult{}, errors.New("this folder cannot be changed")
+	if err := svc.MayChange(path); err != nil {
+		return FSResult{}, err
 	}
 	switch req.Op {
 	case "delete":
 		c.log.Info("moving to trash", "asked by", from, "path", path)
 		return FSResult{}, desktop.Trash(path)
 	case "remove":
-		return FSResult{}, plain(os.Remove(path))
+		return FSResult{}, svc.Remove(ctx, path)
 	case "purge":
 		c.log.Info("deleting", "asked by", from, "path", path)
-		return FSResult{}, plain(os.RemoveAll(path))
+		return FSResult{}, svc.Purge(ctx, path)
 	case "replace":
 		// What a program does when it saves: the new file takes the place
 		// of the old one in a single step.
-		to, err := resolveAllowed(req.To)
-		if err != nil || c.protected(to) {
-			return FSResult{}, errors.New("not a place that can be written to")
-		}
-		return FSResult{}, plain(os.Rename(path, to))
+		return FSResult{}, svc.Replace(ctx, path, req.To)
 	case "rename":
-		if req.To == "" || req.To != filepath.Base(req.To) || strings.ContainsAny(req.To, `/\`) {
-			return FSResult{}, errors.New("not a valid name")
-		}
-		return FSResult{}, moveTo(path, filepath.Join(filepath.Dir(path), req.To))
+		return FSResult{}, svc.Rename(ctx, path, req.To)
 	case "move":
-		to, err := resolveAllowed(req.To)
-		if err != nil {
-			return FSResult{}, errors.New("not a folder that can be moved to")
-		}
-		dst := filepath.Join(to, filepath.Base(path))
-		if within(dst, path) {
-			return FSResult{}, errors.New("a folder cannot be moved into itself")
-		}
-		return FSResult{Path: dst}, moveTo(path, dst)
+		dst, err := svc.Move(ctx, path, req.To)
+		return FSResult{Path: dst}, err
 	}
 	return FSResult{}, errors.New("unknown file operation")
+}
+
+// fsResult converts an operation's answer into a packet's.
+func fsResult(res vfs.Result) FSResult {
+	return FSResult{
+		Path: res.Path, Parent: res.Parent, Entries: res.Entries,
+		Truncated: res.Truncated, Entry: res.Entry,
+		Count: res.Count, Free: res.Free, Total: res.Total,
+	}
 }
 
 // protected reports whether path is a folder perekat itself relies on.
@@ -418,245 +372,14 @@ func (c *Core) protected(path string) bool {
 	}
 	home, _ := os.UserHomeDir()
 	for _, root := range []string{home, sharesRoot(), NetDir()} {
-		if samePath(path, root) {
+		if vfs.SamePath(path, root) {
 			return true
 		}
 	}
 	for _, share := range c.Shares() {
-		if samePath(path, share.Path) {
+		if vfs.SamePath(path, share.Path) {
 			return true
 		}
 	}
 	return false
-}
-
-// within reports whether path is dir or lies inside it.
-func within(path, dir string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// uniquePath returns path, or path with a number added when it is taken.
-func uniquePath(path string) string {
-	ext := filepath.Ext(path)
-	base := strings.TrimSuffix(path, ext)
-	candidate := path
-	for i := 1; i < 1000; i++ {
-		if _, err := os.Lstat(candidate); err != nil {
-			break
-		}
-		candidate = fmt.Sprintf("%s (%d)%s", base, i, ext)
-	}
-	return candidate
-}
-
-// moveTo renames without ever replacing something that is already there.
-func moveTo(from, to string) error {
-	if from == to {
-		return nil
-	}
-	if _, err := os.Lstat(to); err == nil {
-		return errors.New("something with this name is already there")
-	}
-	err := os.Rename(from, to)
-	if err == nil {
-		return nil
-	}
-	// Another disk: rename cannot cross over, so copy and drop the original.
-	if cerr := copyTree(from, to); cerr != nil {
-		os.RemoveAll(to)
-		return plain(err)
-	}
-	return plain(os.RemoveAll(from))
-}
-
-// copyTree copies a file, or a folder with everything in it.
-func copyTree(from, to string) error {
-	info, err := os.Lstat(from)
-	if err != nil {
-		return err
-	}
-	switch {
-	case info.Mode()&os.ModeSymlink != 0:
-		target, err := os.Readlink(from)
-		if err != nil {
-			return err
-		}
-		return os.Symlink(target, to)
-	case info.IsDir():
-		if err := os.Mkdir(to, 0o755); err != nil {
-			return err
-		}
-		entries, err := os.ReadDir(from)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if err := copyTree(filepath.Join(from, e.Name()), filepath.Join(to, e.Name())); err != nil {
-				return err
-			}
-		}
-		return nil
-	case !info.Mode().IsRegular():
-		return nil
-	}
-	src, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(dst, src)
-	if cerr := dst.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		os.Chtimes(to, info.ModTime(), info.ModTime())
-	}
-	return err
-}
-
-// plain strips the operation and the path from a file error, leaving the
-// reason, which is what the person at the other device needs.
-func plain(err error) error {
-	var pathErr *os.PathError
-	var linkErr *os.LinkError
-	switch {
-	case errors.As(err, &pathErr):
-		return pathErr.Err
-	case errors.As(err, &linkErr):
-		return linkErr.Err
-	}
-	return err
-}
-
-func readChunk(path string, offset int64, length int) ([]byte, error) {
-	if length <= 0 || length > fsChunk {
-		length = fsChunk
-	}
-	f, err := openNoFollow(path, os.O_RDONLY, 0)
-	if err != nil {
-		return nil, plain(err)
-	}
-	defer f.Close()
-	buf := make([]byte, length)
-	n, err := f.ReadAt(buf, offset)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, plain(err)
-	}
-	return buf[:n], nil
-}
-
-func statEntry(path string) (*FSEntry, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		if info, err = os.Lstat(path); err != nil {
-			return nil, plain(err)
-		}
-	}
-	return entryOf(path, info), nil
-}
-
-func entryOf(path string, info os.FileInfo) *FSEntry {
-	entry := &FSEntry{Name: filepath.Base(path), Path: path, Dir: info.IsDir(), Modified: info.ModTime().Unix()}
-	if !entry.Dir {
-		entry.Size = info.Size()
-	}
-	return entry
-}
-
-// places lists the folders people look for first, as far as they exist.
-func places() []FSEntry {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
-	}
-	out := []FSEntry{{Name: filepath.Base(home), Path: home, Dir: true, Kind: "home"}}
-	known := []struct{ kind, names string }{
-		{"desktop", "Desktop,Рабочий стол"},
-		{"documents", "Documents,Документы"},
-		{"downloads", "Downloads,Download,Загрузки"},
-		{"pictures", "Pictures,Изображения"},
-		{"camera", "DCIM"},
-		{"music", "Music,Музыка"},
-		{"videos", "Videos,Movies,Видео"},
-	}
-	for _, k := range known {
-		for _, name := range strings.Split(k.names, ",") {
-			path := filepath.Join(home, name)
-			if info, err := os.Stat(path); err == nil && info.IsDir() {
-				out = append(out, FSEntry{Name: name, Path: path, Dir: true, Kind: k.kind})
-				break
-			}
-		}
-	}
-	if roots := desktop.Roots(); len(roots) > 0 {
-		for _, root := range roots {
-			out = append(out, FSEntry{Name: root, Path: root, Dir: true, Kind: "root"})
-		}
-	} else if filepath.Separator == '/' {
-		out = append(out, FSEntry{Name: "/", Path: "/", Dir: true, Kind: "root"})
-	}
-	return out
-}
-
-func listDir(path string) (FSResult, error) {
-	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return FSResult{}, err
-		}
-		path = home
-	}
-	if roots := desktop.Roots(); path == fsDrives && len(roots) > 0 {
-		res := FSResult{Path: fsDrives}
-		for _, root := range roots {
-			res.Entries = append(res.Entries, FSEntry{Name: root, Path: root, Dir: true})
-		}
-		return res, nil
-	}
-	path = filepath.Clean(path)
-	if !filepath.IsAbs(path) {
-		return FSResult{}, errors.New("not a full path")
-	}
-	dir, err := os.ReadDir(path)
-	if err != nil {
-		return FSResult{}, plain(err)
-	}
-
-	res := FSResult{Path: path, Parent: filepath.Dir(path)}
-	if res.Parent == path {
-		// The top of a drive leads to the list of drives; the top of the
-		// only tree leads nowhere.
-		res.Parent = ""
-		if len(desktop.Roots()) > 0 {
-			res.Parent = fsDrives
-		}
-	}
-	for _, e := range dir {
-		if len(res.Entries) == fsMaxEntries {
-			res.Truncated = true
-			break
-		}
-		full := filepath.Join(path, e.Name())
-		// Stat follows links, so a link to a folder opens like a folder.
-		info, err := os.Stat(full)
-		if err != nil {
-			if info, err = e.Info(); err != nil {
-				continue
-			}
-		}
-		res.Entries = append(res.Entries, *entryOf(full, info))
-	}
-	sort.SliceStable(res.Entries, func(i, j int) bool {
-		a, b := res.Entries[i], res.Entries[j]
-		if a.Dir != b.Dir {
-			return a.Dir
-		}
-		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
-	})
-	return res, nil
 }
