@@ -58,6 +58,18 @@ func TestResourceClipboard(t *testing.T) {
 	}
 }
 
+func TestResourceClipboardHidesSensitive(t *testing.T) {
+	f := &fakeDaemon{clips: []Clip{{Text: "api_key=abc123"}, {Text: "copied"}}}
+	res, err := New(f).resourceClipboard(context.Background(), readReq("perekat://device/dev1/clipboard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Contents[0].Text
+	if strings.Contains(text, "api_key") || !strings.Contains(text, "copied") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
 func TestResourceTaskLogs(t *testing.T) {
 	f := &fakeDaemon{logs: []byte("build ok"), more: true}
 	res, err := New(f).resourceTaskLogs(context.Background(), readReq("perekat://tasks/t_1/logs"))

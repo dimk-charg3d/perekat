@@ -105,7 +105,7 @@ func (s *Server) resourceClipboard(ctx context.Context, req *sdk.ReadResourceReq
 	if err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(clips, "", "  ")
+	data, err := json.MarshalIndent(safeClips(clips), "", "  ")
 	if err != nil {
 		return nil, err
 	}

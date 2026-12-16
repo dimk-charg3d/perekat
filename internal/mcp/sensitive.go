@@ -21,3 +21,16 @@ func Sensitive(text string) bool {
 	}
 	return false
 }
+
+// safeClips keeps the entries that may reach a model's context. The clipboard
+// history holds whatever was copied anywhere, including passwords and private
+// keys from password managers, so every entry is checked like a single clip.
+func safeClips(clips []Clip) []Clip {
+	out := make([]Clip, 0, len(clips))
+	for _, c := range clips {
+		if !Sensitive(c.Text) {
+			out = append(out, c)
+		}
+	}
+	return out
+}

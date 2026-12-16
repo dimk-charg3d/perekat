@@ -319,6 +319,21 @@ func TestClipboardGetSkipsSensitive(t *testing.T) {
 	}
 }
 
+func TestClipboardHistorySkipsSensitive(t *testing.T) {
+	f := &fakeDaemon{clips: []Clip{
+		{Text: "password=hunter2"},
+		{Text: "-----BEGIN OPENSSH PRIVATE KEY-----"},
+		{Text: "hello world"},
+	}}
+	_, out, err := New(f).clipboardHistory(context.Background(), nil, clipsIn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Clips) != 1 || out.Clips[0].Text != "hello world" {
+		t.Fatalf("history = %+v, want only the non-sensitive entry", out.Clips)
+	}
+}
+
 func TestCommandRun(t *testing.T) {
 	f := &fakeDaemon{}
 	if _, _, err := New(f).commandRun(context.Background(), nil, runIn{Device: "d", Command: "lock"}); err != nil {
