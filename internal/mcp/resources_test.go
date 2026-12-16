@@ -90,6 +90,11 @@ func TestSplitDeviceURI(t *testing.T) {
 	if err != nil || device != "d1" || what != "fs" || rest != "a/b/c" {
 		t.Fatalf("got %q %q %q %v", device, what, rest, err)
 	}
+	// A client percent-encodes what a URI cannot carry as is.
+	device, _, rest, err = splitDeviceURI("perekat://device/My%20Phone/fs//home/u/a%20b.txt")
+	if err != nil || device != "My Phone" || rest != "/home/u/a b.txt" {
+		t.Fatalf("got %q %q %v, want the decoded device and path", device, rest, err)
+	}
 	if _, _, _, err := splitDeviceURI("perekat://device/d1"); err == nil {
 		t.Fatal("a URI without a resource kind was accepted")
 	}
