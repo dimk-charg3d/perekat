@@ -145,6 +145,7 @@ func newServer(c *core.Core, opts ...Option) *Server {
 		registerSettingsRoutes(c),
 		registerRelayRoutes(c),
 		registerTransferRoutes(c),
+		registerEventRoutes(c),
 		registerAgentRoutes(o.agent),
 		registerComputeRoutes(o.compute),
 	} {
