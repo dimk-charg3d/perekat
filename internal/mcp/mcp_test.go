@@ -7,14 +7,24 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
+	"github.com/charg3d/perekat/internal/core"
+	"github.com/charg3d/perekat/internal/identity"
+	"github.com/charg3d/perekat/internal/ipc"
+	"github.com/charg3d/perekat/internal/link"
+	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/trust"
 )
 
 type fakeDaemon struct {
@@ -376,6 +386,96 @@ func TestClipboardHistorySkipsSensitive(t *testing.T) {
 	}
 	if len(out.Clips) != 1 || out.Clips[0].Text != "hello world" {
 		t.Fatalf("history = %+v, want only the non-sensitive entry", out.Clips)
+	}
+}
+
+// startLocalAPI runs the daemon's local API on a socket in a temporary
+// directory and returns a client for it.
+func startLocalAPI(t *testing.T) *ipc.Client {
+	t.Helper()
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const deviceID = "test_device_0123456789abcdef01234567"
+	cert, err := identity.LoadOrCreateCert(t.TempDir(), deviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := trust.Open(filepath.Join(t.TempDir(), "paired.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	c, err := core.New(log, link.Config{
+		Self: protocol.Identity{
+			DeviceID:             deviceID,
+			DeviceName:           "test",
+			DeviceType:           "desktop",
+			ProtocolVersion:      8,
+			IncomingCapabilities: protocol.Capabilities,
+			OutgoingCapabilities: protocol.Capabilities,
+		},
+		Cert: cert,
+	}, store, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ipc.Serve(ctx, c) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	api, err := ipc.NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := api.Self(); err == nil {
+			return api
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the local API did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestClientMoveRenamesAFile(t *testing.T) {
+	cl := NewClient(startLocalAPI(t))
+	dir := t.TempDir()
+	from := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(from, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(dir, "b.txt")
+	if err := cl.Move(context.Background(), "self", from, to); err != nil {
+		t.Fatalf("renaming through Move: %v", err)
+	}
+	if _, err := os.Stat(to); err != nil {
+		t.Fatalf("the file is not at its new name: %v", err)
+	}
+}
+
+func TestClientMoveIntoAFolder(t *testing.T) {
+	cl := NewClient(startLocalAPI(t))
+	dir := t.TempDir()
+	from := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(from, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Move(context.Background(), "self", from, sub); err != nil {
+		t.Fatalf("moving into a folder: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "a.txt")); err != nil {
+		t.Fatalf("the file did not arrive in the folder: %v", err)
 	}
 }
 
