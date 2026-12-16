@@ -143,7 +143,7 @@ func daemon(args []string) error {
 			}
 			// The token in the address is what admits the browser.
 			fmt.Printf("interface: http://%s/#%s\n", ln.Addr(), token)
-			return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), nil)
+			return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), nil, app.LocalOptions()...)
 		}
 	}
 	return app.Run(ctx, log)

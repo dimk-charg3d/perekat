@@ -400,7 +400,7 @@ func inBrowser(ctx context.Context, quit func()) error {
 	host := http.NewServeMux()
 	host.HandleFunc("POST /host/quit", func(w http.ResponseWriter, r *http.Request) { quit() })
 	showPage(address)
-	return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), host)
+	return ipc.ServeHTTP(ctx, ln, c, token, ui.Assets(), host, app.LocalOptions()...)
 }
 
 // showPage shows the interface as a window of its own where a browser can

@@ -15,6 +15,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/charg3d/perekat/internal/agentpolicy"
+	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/protocol"
 )
 
@@ -258,4 +260,107 @@ func TestClientOverUnixSocket(t *testing.T) {
 			t.Fatalf("non-file path status = %d, want 404", rec.Code)
 		}
 	})
+}
+
+// TestServeHTTPUsesDaemonOptions guards the seam between the socket API and the
+// HTTP interfaces: both must serve the same broker and compute manager.
+func TestServeHTTPUsesDaemonOptions(t *testing.T) {
+	c := newTestCore(t)
+	root := t.TempDir()
+	b := agentpolicy.New(agentpolicy.Config{Profile: agentpolicy.ProfileWorkspace, Roots: []string{root}})
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "recipes.json"), []byte(`{"echo":{"argv":["sh","-c","printf hi"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := compute.LoadCatalog(filepath.Join(dir, "recipes.json"), dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := compute.NewManager(cat, &compute.Runner{}, filepath.Join(dir, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeHTTP(ctx, ln, c, "tok", fstest.MapFS{}, nil, WithAgent(b), WithCompute(m))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("ServeHTTP: %v", err)
+		}
+	})
+	base := "http://" + ln.Addr().String()
+
+	call := func(path string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Perekat-Token", "tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	resp := call("/api/agent/policy")
+	defer resp.Body.Close()
+	var policy struct {
+		Profile string   `json:"profile"`
+		Roots   []string `json:"roots"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy.Profile != "workspace" || len(policy.Roots) != 1 || policy.Roots[0] != root {
+		t.Fatalf("policy over HTTP = %+v, want the daemon's broker", policy)
+	}
+
+	resp = call("/api/compute/recipes")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("compute over HTTP = %d, want 200", resp.StatusCode)
+	}
+}
+
+// TestServeHTTPEventTokenInQuery covers the EventSource client, which cannot
+// set an Authorization header and therefore carries the token in the address.
+func TestServeHTTPEventTokenInQuery(t *testing.T) {
+	c := newTestCore(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ServeHTTP(ctx, ln, c, "tok", fstest.MapFS{}, nil) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("ServeHTTP: %v", err)
+		}
+	})
+
+	resp, err := http.Get("http://" + ln.Addr().String() + "/api/events?token=tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("events = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("content type = %q", ct)
+	}
 }

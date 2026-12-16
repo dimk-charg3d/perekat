@@ -27,6 +27,25 @@ import (
 // interface.
 var Extra func(ctx context.Context, c *core.Core) error
 
+// daemonOptions holds the options of the running daemon's local API. Every
+// HTTP interface of the process serves the same routes as the socket, so they
+// share one assembled set instead of each guessing what the daemon has.
+var daemonOptions atomic.Pointer[[]ipc.Option]
+
+// LocalOptions returns the options of the running daemon's local API, or nil
+// before it starts. Callers pass them to ipc.ServeHTTP.
+func LocalOptions() []ipc.Option {
+	if p := daemonOptions.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// setLocalOptions publishes opts to every local HTTP interface.
+func setLocalOptions(opts []ipc.Option) {
+	daemonOptions.Store(&opts)
+}
+
 // Run starts the daemon and blocks until ctx is cancelled or a part of it
 // fails. The daemon restarts itself when a setting needs it.
 func Run(ctx context.Context, log *slog.Logger) error {
@@ -108,6 +127,10 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	}
 	defer manager.Close()
 
+	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager)}
+	setLocalOptions(opts)
+	defer setLocalOptions(nil)
+
 	var restarting atomic.Bool
 	c.OnRestart = func() {
 		restarting.Store(true)
@@ -125,7 +148,7 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 
 	services := []func() error{
 		func() error { return c.Serve(ctx, ln) },
-		func() error { return ipc.Serve(ctx, c, ipc.WithAgent(broker), ipc.WithCompute(manager)) },
+		func() error { return ipc.Serve(ctx, c, opts...) },
 	}
 	// PEREKAT_NO_LAN turns local discovery off, leaving only the relay
 	// server. It exists to exercise the relay on a single network.
