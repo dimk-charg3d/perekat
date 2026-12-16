@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -56,7 +57,8 @@ func (s *Server) resourceDevices(ctx context.Context, req *sdk.ReadResourceReque
 	}}}, nil
 }
 
-// splitDeviceURI parses perekat://device/<id>/<what>/<rest>.
+// splitDeviceURI parses perekat://device/<id>/<what>/<rest> and decodes the
+// percent escapes a client puts in the device and path.
 func splitDeviceURI(uri string) (device, what, rest string, err error) {
 	const prefix = "perekat://device/"
 	if !strings.HasPrefix(uri, prefix) {
@@ -67,12 +69,22 @@ func splitDeviceURI(uri string) (device, what, rest string, err error) {
 	if i <= 0 {
 		return "", "", "", fmt.Errorf("bad resource %q", uri)
 	}
-	device, tail = tail[:i], tail[i+1:]
+	device, tail = unescapeURI(tail[:i]), tail[i+1:]
 	j := strings.IndexByte(tail, '/')
 	if j < 0 {
 		return device, tail, "", nil
 	}
-	return device, tail[:j], tail[j+1:], nil
+	return device, tail[:j], unescapeURI(tail[j+1:]), nil
+}
+
+// unescapeURI decodes percent escapes, keeping the text as it is when it is
+// not valid escaping (a client that sent a bare %).
+func unescapeURI(s string) string {
+	out, err := url.PathUnescape(s)
+	if err != nil {
+		return s
+	}
+	return out
 }
 
 func (s *Server) resourceFile(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
@@ -105,7 +117,7 @@ func (s *Server) resourceClipboard(ctx context.Context, req *sdk.ReadResourceReq
 	if err != nil {
 		return nil, err
 	}
-	data, err := json.MarshalIndent(clips, "", "  ")
+	data, err := json.MarshalIndent(safeClips(clips), "", "  ")
 	if err != nil {
 		return nil, err
 	}

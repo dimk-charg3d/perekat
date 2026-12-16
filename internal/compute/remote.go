@@ -254,7 +254,9 @@ func (c *RemoteClient) call(ctx context.Context, req RemoteRequest, onEvent func
 		var ev RemoteEvent
 		if err := dec.Decode(&ev); err != nil {
 			if errors.Is(err, io.EOF) {
-				return nil
+				// Every successful answer ends with a Done event; a stream
+				// that just closes lost the rest of the answer.
+				return errors.New("compute: the stream ended before the answer")
 			}
 			return err
 		}

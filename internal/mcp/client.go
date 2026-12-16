@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
@@ -95,8 +97,21 @@ func (c *Client) Mkdir(_ context.Context, device, path string) error {
 	return err
 }
 
+// Move renames or moves a file or folder: an existing folder is a
+// destination to move into, anything else is a new name in the same folder.
 func (c *Client) Move(_ context.Context, device, from, to string) error {
-	_, err := c.api.FS(device, core.FSRequest{Op: "move", Path: from, To: to})
+	if res, err := c.api.FS(device, core.FSRequest{Op: "stat", Path: to}); err == nil && res.Entry != nil && res.Entry.Dir {
+		_, err := c.api.FS(device, core.FSRequest{Op: "move", Path: from, To: to})
+		return err
+	}
+	if filepath.Dir(to) != filepath.Dir(from) {
+		return fmt.Errorf("%q is not an existing folder", to)
+	}
+	name := filepath.Base(to)
+	if name == "." || name == string(filepath.Separator) || name == "" {
+		return fmt.Errorf("%q is not a file name", to)
+	}
+	_, err := c.api.FS(device, core.FSRequest{Op: "rename", Path: from, To: name})
 	return err
 }
 

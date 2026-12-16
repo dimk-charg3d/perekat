@@ -7,13 +7,24 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
+	"github.com/charg3d/perekat/internal/core"
+	"github.com/charg3d/perekat/internal/identity"
+	"github.com/charg3d/perekat/internal/ipc"
+	"github.com/charg3d/perekat/internal/link"
+	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/trust"
 )
 
 type fakeDaemon struct {
@@ -30,6 +41,8 @@ type fakeDaemon struct {
 	png      []byte
 	err      error
 	decision agentpolicy.Decision
+	// auth, when set, is the real policy the tool asks, such as a Broker.
+	auth func(context.Context, agentpolicy.Request) (agentpolicy.Result, error)
 
 	gotMaxBytes   int64
 	gotOffset     int64
@@ -42,8 +55,11 @@ type fakeDaemon struct {
 	ran           string
 }
 
-func (f *fakeDaemon) Authorize(_ context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
+func (f *fakeDaemon) Authorize(ctx context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
 	f.lastRequest = req
+	if f.auth != nil {
+		return f.auth(ctx, req)
+	}
 	d := f.decision
 	if d == "" {
 		d = agentpolicy.Allow
@@ -316,6 +332,150 @@ func TestClipboardGetSkipsSensitive(t *testing.T) {
 	_, out, _ = New(f).clipboardGet(context.Background(), nil, noInput{})
 	if out.Found {
 		t.Fatalf("a sensitive clip was returned: %+v", out)
+	}
+}
+
+func TestAuthorizeResolvesDevices(t *testing.T) {
+	root := t.TempDir()
+	broker := agentpolicy.New(agentpolicy.Config{
+		Profile: agentpolicy.ProfileReadOnly,
+		Roots:   []string{root},
+		Paired:  func(id string) bool { return id == "d1" },
+	})
+	f := &fakeDaemon{
+		devices: []Device{{ID: "d1", Name: "Laptop"}},
+		auth:    broker.AuthorizeResult,
+	}
+	s := New(f)
+	file := filepath.Join(root, "a.txt")
+
+	// A name stands for its device: the tools document "the device id or name".
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "Laptop", Path: file}); err != nil {
+		t.Fatalf("a device name was not authorized: %v", err)
+	}
+	if f.lastRequest.DeviceID != "d1" {
+		t.Fatalf("device id = %q, want d1", f.lastRequest.DeviceID)
+	}
+	// This device itself is not in the trust store; it is the broker's own.
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "self", Path: file}); err != nil {
+		t.Fatalf("this device was not authorized: %v", err)
+	}
+	if f.lastRequest.DeviceID != "" {
+		t.Fatalf("device id = %q, want empty for this device", f.lastRequest.DeviceID)
+	}
+	// An unknown name stays denied.
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "Ghost", Path: file}); err == nil {
+		t.Fatal("an unknown device was authorized")
+	}
+	// Two devices with one name cannot be told apart: deny.
+	f.devices = []Device{{ID: "d1", Name: "Same"}, {ID: "d2", Name: "Same"}}
+	if _, _, err := s.fsRead(context.Background(), nil, readIn{Device: "Same", Path: file}); err == nil {
+		t.Fatal("an ambiguous device name was authorized")
+	}
+}
+
+func TestClipboardHistorySkipsSensitive(t *testing.T) {
+	f := &fakeDaemon{clips: []Clip{
+		{Text: "password=hunter2"},
+		{Text: "-----BEGIN OPENSSH PRIVATE KEY-----"},
+		{Text: "hello world"},
+	}}
+	_, out, err := New(f).clipboardHistory(context.Background(), nil, clipsIn{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Clips) != 1 || out.Clips[0].Text != "hello world" {
+		t.Fatalf("history = %+v, want only the non-sensitive entry", out.Clips)
+	}
+}
+
+// startLocalAPI runs the daemon's local API on a socket in a temporary
+// directory and returns a client for it.
+func startLocalAPI(t *testing.T) *ipc.Client {
+	t.Helper()
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const deviceID = "test_device_0123456789abcdef01234567"
+	cert, err := identity.LoadOrCreateCert(t.TempDir(), deviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := trust.Open(filepath.Join(t.TempDir(), "paired.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	c, err := core.New(log, link.Config{
+		Self: protocol.Identity{
+			DeviceID:             deviceID,
+			DeviceName:           "test",
+			DeviceType:           "desktop",
+			ProtocolVersion:      8,
+			IncomingCapabilities: protocol.Capabilities,
+			OutgoingCapabilities: protocol.Capabilities,
+		},
+		Cert: cert,
+	}, store, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ipc.Serve(ctx, c) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	api, err := ipc.NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := api.Self(); err == nil {
+			return api
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the local API did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestClientMoveRenamesAFile(t *testing.T) {
+	cl := NewClient(startLocalAPI(t))
+	dir := t.TempDir()
+	from := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(from, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(dir, "b.txt")
+	if err := cl.Move(context.Background(), "self", from, to); err != nil {
+		t.Fatalf("renaming through Move: %v", err)
+	}
+	if _, err := os.Stat(to); err != nil {
+		t.Fatalf("the file is not at its new name: %v", err)
+	}
+}
+
+func TestClientMoveIntoAFolder(t *testing.T) {
+	cl := NewClient(startLocalAPI(t))
+	dir := t.TempDir()
+	from := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(from, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Move(context.Background(), "self", from, sub); err != nil {
+		t.Fatalf("moving into a folder: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "a.txt")); err != nil {
+		t.Fatalf("the file did not arrive in the folder: %v", err)
 	}
 }
 

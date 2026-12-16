@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"strings"
@@ -299,6 +300,22 @@ func TestRemoteLogsFollow(t *testing.T) {
 		if ev.Done && ev.More {
 			t.Fatalf("final event = %+v", ev)
 		}
+	}
+}
+
+func TestRemoteTruncatedStreamIsAnError(t *testing.T) {
+	ma, mb := muxPair(t)
+	// A server that takes the request and closes without an answer, as a
+	// crash or a broken stream would.
+	if err := mb.Handle(ServiceCompute, func(_ context.Context, s stream.Stream) error {
+		_, err := bufio.NewReader(s).ReadBytes('\n')
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cli := &RemoteClient{Mux: ma}
+	if _, err := cli.Submit(context.Background(), SubmitRequest{Recipe: "echo"}); err == nil {
+		t.Fatal("a stream closed before the answer was reported as success")
 	}
 }
 

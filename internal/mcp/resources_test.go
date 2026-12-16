@@ -58,6 +58,18 @@ func TestResourceClipboard(t *testing.T) {
 	}
 }
 
+func TestResourceClipboardHidesSensitive(t *testing.T) {
+	f := &fakeDaemon{clips: []Clip{{Text: "api_key=abc123"}, {Text: "copied"}}}
+	res, err := New(f).resourceClipboard(context.Background(), readReq("perekat://device/dev1/clipboard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Contents[0].Text
+	if strings.Contains(text, "api_key") || !strings.Contains(text, "copied") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
 func TestResourceTaskLogs(t *testing.T) {
 	f := &fakeDaemon{logs: []byte("build ok"), more: true}
 	res, err := New(f).resourceTaskLogs(context.Background(), readReq("perekat://tasks/t_1/logs"))
@@ -77,6 +89,11 @@ func TestSplitDeviceURI(t *testing.T) {
 	device, what, rest, err := splitDeviceURI("perekat://device/d1/fs/a/b/c")
 	if err != nil || device != "d1" || what != "fs" || rest != "a/b/c" {
 		t.Fatalf("got %q %q %q %v", device, what, rest, err)
+	}
+	// A client percent-encodes what a URI cannot carry as is.
+	device, _, rest, err = splitDeviceURI("perekat://device/My%20Phone/fs//home/u/a%20b.txt")
+	if err != nil || device != "My Phone" || rest != "/home/u/a b.txt" {
+		t.Fatalf("got %q %q %v, want the decoded device and path", device, rest, err)
 	}
 	if _, _, _, err := splitDeviceURI("perekat://device/d1"); err == nil {
 		t.Fatal("a URI without a resource kind was accepted")

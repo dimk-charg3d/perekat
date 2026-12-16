@@ -83,6 +83,55 @@ func TestEventsStreamsAndFilters(t *testing.T) {
 	}
 }
 
+// TestEventsUsesDefaultMessageEvents guards the web interface: events.js
+// listens with EventSource.onmessage, which the browser only calls for
+// unnamed events; the topic already travels inside the JSON payload.
+func TestEventsUsesDefaultMessageEvents(t *testing.T) {
+	c := newTestCore(t)
+	srv := httptest.NewServer(Handler(c))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	c.Events().PublishTopic(event.TopicDeviceConnected, map[string]string{"id": "d1"})
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				t.Fatal("stream ended before an event")
+			}
+			if strings.HasPrefix(line, "event: ") {
+				t.Fatalf("the event is named %q; onmessage never receives it", line)
+			}
+			if strings.HasPrefix(line, "data: ") {
+				return
+			}
+		case <-deadline:
+			t.Fatal("no event arrived")
+		}
+	}
+}
+
 // TestEventsHeartbeatAndShutdown checks that an idle stream sends comments and
 // that cancelling the request stops the handler.
 func TestEventsHeartbeatAndShutdown(t *testing.T) {

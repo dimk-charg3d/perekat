@@ -84,7 +84,7 @@ func serveEvents(w http.ResponseWriter, r *http.Request, bus *event.Bus, heartbe
 				// stream over; the next event may encode fine.
 				continue
 			}
-			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", env.Topic, data); err != nil || rc.Flush() != nil {
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil || rc.Flush() != nil {
 				return
 			}
 		case <-ticker.C:

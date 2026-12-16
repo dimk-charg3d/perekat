@@ -312,7 +312,7 @@ func (s *Server) clipboardHistory(ctx context.Context, _ *sdk.CallToolRequest, i
 	if clips == nil {
 		clips = []Clip{}
 	}
-	return nil, clipsOut{Clips: clips}, nil
+	return nil, clipsOut{Clips: safeClips(clips)}, nil
 }
 
 type clipOut struct {
