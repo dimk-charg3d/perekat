@@ -114,6 +114,7 @@ type Option func(*options)
 type options struct {
 	agent   *agentpolicy.Broker
 	compute *compute.Manager
+	mcp     MCPBridge
 }
 
 // WithAgent adds the agent approval and audit routes, backed by b. Without it
@@ -126,6 +127,11 @@ func WithAgent(b *agentpolicy.Broker) Option {
 // WithCompute adds the compute routes, backed by m.
 func WithCompute(m *compute.Manager) Option {
 	return func(o *options) { o.compute = m }
+}
+
+// WithMCP adds the MCP over HTTP status routes, backed by bridge.
+func WithMCP(bridge MCPBridge) Option {
+	return func(o *options) { o.mcp = bridge }
 }
 
 // newServer registers the built-in routes in a Server.
@@ -146,7 +152,7 @@ func newServer(c *core.Core, opts ...Option) *Server {
 		registerRelayRoutes(c),
 		registerTransferRoutes(c),
 		registerEventRoutes(c),
-		registerAgentRoutes(o.agent),
+		registerAgentRoutes(c, o.agent, o.compute, o.mcp),
 		registerComputeRoutes(o.compute),
 	} {
 		for _, r := range group {

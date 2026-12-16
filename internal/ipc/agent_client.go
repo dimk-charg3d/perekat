@@ -72,6 +72,48 @@ func (c *Client) AgentAudit(ctx context.Context, offset, limit int) ([]agentpoli
 	return out, err
 }
 
+// AgentPolicy reads the access policy.
+func (c *Client) AgentPolicy(ctx context.Context) (AgentPolicy, error) {
+	var out AgentPolicy
+	err := c.do(ctx, http.MethodGet, "/agent/policy", nil, &out)
+	return out, err
+}
+
+// SaveAgentPolicy changes the access profile, roots or allowed recipes.
+func (c *Client) SaveAgentPolicy(ctx context.Context, p AgentPolicy) (AgentPolicy, error) {
+	var out AgentPolicy
+	err := c.do(ctx, http.MethodPut, "/agent/policy", p, &out)
+	return out, err
+}
+
+// AgentTasks reads the compute jobs, running stream tasks and task services.
+func (c *Client) AgentTasks(ctx context.Context) (AgentTasks, error) {
+	var out AgentTasks
+	err := c.do(ctx, http.MethodGet, "/agent/tasks", nil, &out)
+	return out, err
+}
+
+// AgentMCP reads the state of the MCP over HTTP endpoint.
+func (c *Client) AgentMCP(ctx context.Context) (MCPStatus, error) {
+	var out MCPStatus
+	err := c.do(ctx, http.MethodGet, "/agent/mcp", nil, &out)
+	return out, err
+}
+
+// SaveAgentMCP turns the MCP over HTTP endpoint on or off.
+func (c *Client) SaveAgentMCP(ctx context.Context, on bool) (MCPStatus, error) {
+	var out MCPStatus
+	err := c.do(ctx, http.MethodPut, "/agent/mcp", map[string]bool{"http": on}, &out)
+	return out, err
+}
+
+// CheckAgentMCP asks the daemon to test its MCP over HTTP endpoint.
+func (c *Client) CheckAgentMCP(ctx context.Context) (MCPCheck, error) {
+	var out MCPCheck
+	err := c.do(ctx, http.MethodPost, "/agent/mcp/check", nil, &out)
+	return out, err
+}
+
 // SetClip leaves text on this device's clipboard.
 func (c *Client) SetClip(ctx context.Context, text string) error {
 	return c.do(ctx, http.MethodPost, "/clipboard", map[string]string{"text": text}, nil)

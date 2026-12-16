@@ -6,7 +6,9 @@
 // never rely on the daemon's file sandbox.
 package agentpolicy
 
-import "fmt"
+import (
+	"fmt"
+)
 
 // Profile is the access level of an agent session.
 type Profile string
@@ -25,6 +27,13 @@ const (
 // Profiles lists every profile, in increasing order of trust.
 func Profiles() []Profile {
 	return []Profile{ProfileReadOnly, ProfileWorkspace, ProfileInteractive}
+}
+
+// Policy is the broker's access configuration.
+type Policy struct {
+	Profile      Profile  `json:"profile"`
+	Roots        []string `json:"roots"`
+	AllowedTools []string `json:"allowedTools,omitempty"`
 }
 
 // ParseProfile reads a profile name.
