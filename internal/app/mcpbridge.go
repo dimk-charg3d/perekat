@@ -106,6 +106,8 @@ func (b *mcpBridge) Check(ctx context.Context) ipc.MCPCheck {
 	}
 
 	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"perekat-check","version":"1"}}}`
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/mcp", strings.NewReader(body))
 	if err != nil {
 		return ipc.MCPCheck{Detail: err.Error()}
