@@ -127,7 +127,13 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	}
 	defer manager.Close()
 
-	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager)}
+	bridge, err := newMCPBridge(dir, log)
+	if err != nil {
+		return fail(err)
+	}
+	defer bridge.Close()
+
+	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager), ipc.WithMCP(bridge)}
 	setLocalOptions(opts)
 	defer setLocalOptions(nil)
 
