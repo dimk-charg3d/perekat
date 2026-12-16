@@ -22,14 +22,16 @@ func testJob(t *testing.T, argv ...string) *Job {
 }
 
 func TestRunnerCapturesOutput(t *testing.T) {
-	var out bytes.Buffer
+	// One buffer per stream: os/exec copies stdout and stderr at the same
+	// time, so sharing one bytes.Buffer would be a data race.
+	var out, errOut bytes.Buffer
 	job := testJob(t, "sh", "-c", "printf hello; printf err >&2")
-	res, err := (&Runner{}).Run(context.Background(), job, IO{Stdout: &out, Stderr: &out})
+	res, err := (&Runner{}).Run(context.Background(), job, IO{Stdout: &out, Stderr: &errOut})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ExitCode != 0 || out.String() != "helloerr" {
-		t.Fatalf("res = %+v, out = %q", res, out.String())
+	if res.ExitCode != 0 || out.String() != "hello" || errOut.String() != "err" {
+		t.Fatalf("res = %+v, out = %q, err = %q", res, out.String(), errOut.String())
 	}
 }
 
