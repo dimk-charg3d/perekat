@@ -11,24 +11,6 @@ import (
 	"testing"
 )
 
-func TestWithin(t *testing.T) {
-	cases := []struct {
-		path, dir string
-		want      bool
-	}{
-		{"/a/b", "/a", true},
-		{"/a", "/a", true},
-		{"/ab", "/a", false},
-		{"/a/../b", "/a", false},
-		{"/x", "/a", false},
-	}
-	for _, c := range cases {
-		if got := within(c.path, c.dir); got != c.want {
-			t.Errorf("within(%q, %q) = %v, want %v", c.path, c.dir, got, c.want)
-		}
-	}
-}
-
 func TestUniquePath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "x.txt")

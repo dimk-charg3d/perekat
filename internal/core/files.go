@@ -16,6 +16,7 @@ import (
 	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/vfs"
 )
 
 // File browsing: a paired perekat device may list, read and change files
@@ -201,7 +202,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 	// File access can be switched off for everybody or for one device.
 	open := trusted || (c.fileAccess() && (l == nil || !c.peerSync(l.Peer.DeviceID).FileAccessOff))
 	allowed := func(path string) bool {
-		return open || c.inShare(path) || contained(path, previewDir())
+		return open || c.inShare(path) || vfs.Contained(path, previewDir())
 	}
 	denied := errors.New("file access is switched off on that device")
 
@@ -237,7 +238,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 		}
 	}
 
-	path, err := resolvePath(req.Path)
+	path, err := vfs.Resolve(req.Path)
 	if err != nil {
 		return FSResult{}, err
 	}
@@ -247,7 +248,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 	// resolveAllowed validates a second path of the same request (a
 	// destination, a packed file) against the same policy.
 	resolveAllowed := func(p string) (string, error) {
-		resolved, err := resolvePath(p)
+		resolved, err := vfs.Resolve(p)
 		if err != nil {
 			return "", err
 		}
@@ -320,7 +321,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 				flags |= os.O_EXCL
 			}
 			var f *os.File
-			if f, err = openNoFollow(path, flags, 0o644); err == nil {
+			if f, err = vfs.OpenNoFollow(path, flags, 0o644); err == nil {
 				err = f.Close()
 			}
 		}
@@ -333,7 +334,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 	}
 	switch req.Op {
 	case "write":
-		f, err := openNoFollow(path, os.O_WRONLY, 0)
+		f, err := vfs.OpenNoFollow(path, os.O_WRONLY, 0)
 		if err != nil {
 			return FSResult{}, plain(err)
 		}
@@ -343,7 +344,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 		}
 		return FSResult{}, plain(err)
 	case "truncate":
-		f, err := openNoFollow(path, os.O_WRONLY, 0)
+		f, err := vfs.OpenNoFollow(path, os.O_WRONLY, 0)
 		if err != nil {
 			return FSResult{}, plain(err)
 		}
@@ -360,7 +361,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 			return FSResult{}, errors.New("not a folder that can be copied to")
 		}
 		dst := uniquePath(filepath.Join(to, filepath.Base(path)))
-		if within(dst, path) {
+		if vfs.Within(dst, path) {
 			return FSResult{}, errors.New("a folder cannot be copied into itself")
 		}
 		if err := copyTree(path, dst); err != nil {
@@ -401,7 +402,7 @@ func (c *Core) serveFS(l *link.Link, req FSRequest, trusted bool) (FSResult, err
 			return FSResult{}, errors.New("not a folder that can be moved to")
 		}
 		dst := filepath.Join(to, filepath.Base(path))
-		if within(dst, path) {
+		if vfs.Within(dst, path) {
 			return FSResult{}, errors.New("a folder cannot be moved into itself")
 		}
 		return FSResult{Path: dst}, moveTo(path, dst)
@@ -418,22 +419,16 @@ func (c *Core) protected(path string) bool {
 	}
 	home, _ := os.UserHomeDir()
 	for _, root := range []string{home, sharesRoot(), NetDir()} {
-		if samePath(path, root) {
+		if vfs.SamePath(path, root) {
 			return true
 		}
 	}
 	for _, share := range c.Shares() {
-		if samePath(path, share.Path) {
+		if vfs.SamePath(path, share.Path) {
 			return true
 		}
 	}
 	return false
-}
-
-// within reports whether path is dir or lies inside it.
-func within(path, dir string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // uniquePath returns path, or path with a number added when it is taken.
@@ -537,7 +532,7 @@ func readChunk(path string, offset int64, length int) ([]byte, error) {
 	if length <= 0 || length > fsChunk {
 		length = fsChunk
 	}
-	f, err := openNoFollow(path, os.O_RDONLY, 0)
+	f, err := vfs.OpenNoFollow(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, plain(err)
 	}

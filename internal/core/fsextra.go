@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/charg3d/perekat/internal/vfs"
 )
 
 // The conveniences of the file manager that work through whole folders:
@@ -179,7 +181,7 @@ func unpack(archive, dir string) (string, error) {
 	// place returns where an entry goes, refusing names that climb out.
 	place := func(entry string) (string, error) {
 		full := filepath.Join(target, filepath.FromSlash(entry))
-		if !within(full, target) {
+		if !vfs.Within(full, target) {
 			return "", errors.New("the archive tries to write outside its folder")
 		}
 		return full, nil

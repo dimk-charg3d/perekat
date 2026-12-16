@@ -12,6 +12,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/link"
+	"github.com/charg3d/perekat/internal/vfs"
 )
 
 // Work on files that takes a while runs in the background and shows among
@@ -271,7 +272,7 @@ func (c *Core) acceptFile(l *link.Link, path string, port int, size int64) error
 	if l == nil {
 		return errors.New("unknown file operation")
 	}
-	f, err := openNoFollow(path, os.O_WRONLY|os.O_TRUNC, 0)
+	f, err := vfs.OpenNoFollow(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return plain(err)
 	}

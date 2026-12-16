@@ -17,35 +17,6 @@ func shareOnly(t *testing.T, c *Core, share string) {
 	c.settingsMu.Unlock()
 }
 
-func TestResolvePathRejectsBadInput(t *testing.T) {
-	cases := []string{"relative/path", "a", "a\x00b"}
-	for _, in := range cases {
-		if got, err := resolvePath(in); err == nil {
-			t.Errorf("resolvePath(%q) = %q, want an error", in, got)
-		}
-	}
-}
-
-func TestResolvePathFollowsSymlink(t *testing.T) {
-	base := t.TempDir()
-	real := filepath.Join(base, "real")
-	if err := os.Mkdir(real, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(base, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	got, err := resolvePath(filepath.Join(link, "child", "file.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(real, "child", "file.txt")
-	if got != want {
-		t.Fatalf("resolvePath = %q, want %q", got, want)
-	}
-}
-
 func TestServeFSDeniesSymlinkEscape(t *testing.T) {
 	c := newTestCore(t)
 	share, outside := t.TempDir(), t.TempDir()
