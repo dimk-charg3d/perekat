@@ -158,7 +158,7 @@ func (c *Core) offerFile(l *link.Link, path string) (FSResult, error) {
 	if l == nil {
 		return FSResult{}, errors.New("unknown file operation")
 	}
-	f, err := os.Open(path)
+	f, err := vfs.OpenRegular(path, os.O_RDONLY, 0)
 	if err != nil {
 		return FSResult{}, vfs.Plain(err)
 	}
@@ -186,7 +186,7 @@ func (c *Core) acceptFile(l *link.Link, path string, port int, size int64) error
 	if l == nil {
 		return errors.New("unknown file operation")
 	}
-	f, err := vfs.OpenNoFollow(path, os.O_WRONLY|os.O_TRUNC, 0)
+	f, err := vfs.OpenRegular(path, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return vfs.Plain(err)
 	}
