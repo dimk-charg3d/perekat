@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"strings"
@@ -165,5 +166,60 @@ func TestFetchPayloadRejectsOversizedBeforeDial(t *testing.T) {
 		if err := (Config{}).FetchPayload(context.Background(), l, 1, &bytes.Buffer{}, size); err == nil {
 			t.Errorf("FetchPayload(size %d) was accepted", size)
 		}
+	}
+}
+
+// gateReader sends nothing until its gate is closed, like a file that is
+// offered but never delivered.
+type gateReader struct{ gate <-chan struct{} }
+
+func (g gateReader) Read([]byte) (int, error) {
+	<-g.gate
+	return 0, io.EOF
+}
+
+// A peer that offers a payload and then goes silent must not hold the
+// receiver forever: the side connection has an idle deadline.
+func TestFetchPayloadDropsIdlePeer(t *testing.T) {
+	old := payloadIdle
+	payloadIdle = 200 * time.Millisecond
+
+	a := testConfig(t, testIDa)
+	b := testConfig(t, testIDb)
+	la, lb := connectPair(t, a, b)
+
+	id, wait, cancel, err := la.Payload.Offer()
+	if err != nil {
+		payloadIdle = old
+		t.Skipf("no free payload port: %v", err)
+	}
+	defer cancel()
+
+	gate := make(chan struct{})
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		_ = a.SendPayload(la, wait, gateReader{gate: gate})
+	}()
+	// The sender reads payloadIdle while copying, so it must be over before
+	// the value is put back.
+	defer func() {
+		close(gate)
+		<-sent
+		payloadIdle = old
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		var dst bytes.Buffer
+		done <- b.FetchPayload(context.Background(), lb, id, &dst, 10)
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("fetching from a silent peer succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("FetchPayload waited forever on a silent peer")
 	}
 }
