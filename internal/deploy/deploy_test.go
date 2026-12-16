@@ -23,7 +23,12 @@ func TestParseTarget(t *testing.T) {
 		{"alice@example.com", Target{Host: "example.com", Port: 22, User: "alice"}},
 		{"alice@example.com:2222", Target{Host: "example.com", Port: 2222, User: "alice"}},
 		{"root@10.0.0.1:1716", Target{Host: "10.0.0.1", Port: 1716, User: "root"}},
-		{"host:0", Target{Host: "host", Port: 0, User: "root"}},
+		{"host:1", Target{Host: "host", Port: 1, User: "root"}},
+		{"host:65535", Target{Host: "host", Port: 65535, User: "root"}},
+		{"[::1]:22", Target{Host: "::1", Port: 22, User: "root"}},
+		{"alice@[::1]:2222", Target{Host: "::1", Port: 2222, User: "alice"}},
+		{"[2001:db8::1]", Target{Host: "2001:db8::1", Port: 22, User: "root"}},
+		{"::1", Target{Host: "::1", Port: 22, User: "root"}},
 	}
 	for _, c := range cases {
 		got, err := ParseTarget(c.in)
@@ -44,6 +49,15 @@ func TestParseTarget(t *testing.T) {
 		"host:abc",
 		":22",
 		"host:1:2",
+		"host:0",
+		"host:-1",
+		"host:65536",
+		"host:70000",
+		"[]",
+		"[]:22",
+		"[::1",
+		"[::1]22",
+		"user@@host",
 	}
 	for _, in := range bad {
 		if got, err := ParseTarget(in); err == nil {
@@ -53,20 +67,42 @@ func TestParseTarget(t *testing.T) {
 }
 
 func TestParseTargetPortRange(t *testing.T) {
-	t.Skip("known gap: ParseTarget accepts ports outside 1-65535 (deploy.go:248-254)")
-	for _, in := range []string{"host:-1", "host:70000"} {
+	for _, in := range []string{"host:-1", "host:0", "host:65536", "host:70000"} {
 		if _, err := ParseTarget(in); err == nil {
 			t.Errorf("ParseTarget(%q) accepted an out-of-range port", in)
+		}
+	}
+	for _, in := range []string{"host:1", "host:22", "host:65535"} {
+		if _, err := ParseTarget(in); err != nil {
+			t.Errorf("ParseTarget(%q) rejected a valid port: %v", in, err)
 		}
 	}
 }
 
 func TestParseTargetIPv6(t *testing.T) {
-	t.Skip("known gap: ParseTarget splits on the first colon, so [::1]:22 is rejected (deploy.go:248)")
-	if got, err := ParseTarget("[::1]:22"); err != nil {
-		t.Errorf("ParseTarget(%q): %v", "[::1]:22", err)
-	} else if got.Host != "::1" || got.Port != 22 {
-		t.Errorf("ParseTarget(%q) = %+v", "[::1]:22", got)
+	cases := []struct {
+		in   string
+		want Target
+	}{
+		{"[::1]:22", Target{Host: "::1", Port: 22, User: "root"}},
+		{"user@[::1]:22", Target{Host: "::1", Port: 22, User: "user"}},
+		{"[::1]", Target{Host: "::1", Port: 22, User: "root"}},
+		{"[2001:db8::1]:1716", Target{Host: "2001:db8::1", Port: 1716, User: "root"}},
+	}
+	for _, c := range cases {
+		got, err := ParseTarget(c.in)
+		if err != nil {
+			t.Errorf("ParseTarget(%q): %v", c.in, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("ParseTarget(%q) = %+v, want %+v", c.in, got, c.want)
+		}
+	}
+	for _, in := range []string{"[::1]:70000", "[::1]:0", "[::1]:abc", "[::1", "[]:22"} {
+		if got, err := ParseTarget(in); err == nil {
+			t.Errorf("ParseTarget(%q) = %+v, want an error", in, got)
+		}
 	}
 }
 
