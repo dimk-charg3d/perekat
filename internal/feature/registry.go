@@ -272,6 +272,20 @@ func (r *Registry) PacketTypes() []string {
 
 // HandlePacket dispatches p to the module that declared its type.
 func (r *Registry) HandlePacket(ctx context.Context, p Packet) error {
+	handled, err := r.Dispatch(ctx, p)
+	if err != nil {
+		return err
+	}
+	if !handled {
+		return fmt.Errorf("feature: no handler for packet type %q", p.Type)
+	}
+	return nil
+}
+
+// Dispatch delivers p to the module that declared its type and reports
+// whether one did. An unregistered type is not an error: the core keeps
+// handling its own packet types.
+func (r *Registry) Dispatch(ctx context.Context, p Packet) (bool, error) {
 	r.mu.RLock()
 	h, ok := r.packetRoutes[p.Type]
 	if !ok {
@@ -279,9 +293,30 @@ func (r *Registry) HandlePacket(ctx context.Context, p Packet) error {
 	}
 	r.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("feature: no handler for packet type %q", p.Type)
+		return false, nil
 	}
-	return h.HandlePacket(ctx, p)
+	return true, h.HandlePacket(ctx, p)
+}
+
+// Connected tells every module that observes connections about a new peer.
+func (r *Registry) Connected(ctx context.Context, p Peer) {
+	for _, m := range r.snapshot() {
+		if conn, ok := m.(Connector); ok {
+			if err := conn.Connected(ctx, p); err != nil {
+				slog.Default().Error("feature: connected hook failed", "module", m.Name(), "error", err)
+			}
+		}
+	}
+}
+
+// Disconnected tells every module that observes connections that a peer went
+// away.
+func (r *Registry) Disconnected(p Peer) {
+	for _, m := range r.snapshot() {
+		if conn, ok := m.(Connector); ok {
+			conn.Disconnected(p)
+		}
+	}
 }
 
 // Routes returns every registered HTTP route in registration order.

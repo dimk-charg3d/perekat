@@ -117,6 +117,8 @@ type capabilityRoute int
 const (
 	routed capabilityRoute = iota
 	deliberatelyIgnored
+	// moduleRouted is handled by a feature module, not by the core table.
+	moduleRouted
 )
 
 // capabilityRouting is the expected routing of every capability. A new entry
@@ -134,7 +136,7 @@ var capabilityRouting = map[string]capabilityRoute{
 	protocol.TypeShares:           routed,
 	protocol.TypeAddrs:            routed,
 	protocol.TypeMain:             routed,
-	protocol.TypeLock:             routed,
+	protocol.TypeLock:             moduleRouted, // features/ping
 	protocol.TypeNotifyReply:      routed,
 	protocol.TypeKVM:              routed,
 	protocol.TypeNotification:     routed,
@@ -144,9 +146,9 @@ var capabilityRouting = map[string]capabilityRoute{
 	protocol.TypeShare:            routed,
 	protocol.TypeRunCommand:       routed,
 	protocol.TypeRunRequest:       routed,
-	protocol.TypePing:             routed,
-	protocol.TypeRing:             routed,
-	protocol.TypeBattery:          routed,
+	protocol.TypePing:             moduleRouted, // features/ping
+	protocol.TypeRing:             moduleRouted, // features/ping
+	protocol.TypeBattery:          moduleRouted, // features/battery
 }
 
 func TestCapabilityRoutingTable(t *testing.T) {
@@ -168,11 +170,13 @@ func TestCapabilityRoutingTable(t *testing.T) {
 		}
 	}
 }
-
 func TestPacketRoutesCoverCapabilities(t *testing.T) {
 	c := newTestCore(t)
 	routes := c.packetRoutes()
 	for _, typ := range protocol.Capabilities {
+		if capabilityRouting[typ] == moduleRouted {
+			continue
+		}
 		_, routed := routes[typ]
 		_, ignored := ignoredPackets[typ]
 		if !routed && !ignored {
@@ -265,7 +269,6 @@ func TestReadLoopDispatchesPaired(t *testing.T) {
 		"shares": []Share{{Name: "Docs", Path: "/docs"}},
 		"office": true,
 	})
-	sendBody(protocol.TypeBattery, Battery{Charge: 55, Charging: true})
 	list, _ := json.Marshal(map[string]map[string]string{
 		"lock": {"name": "Lock", "command": "loginctl lock-session"},
 	})
@@ -285,13 +288,10 @@ func TestReadLoopDispatchesPaired(t *testing.T) {
 	}
 
 	c.mu.Lock()
-	shares, battery, commands, pointer, office, main := d.shares, d.battery, d.commands, d.pointer, d.office, c.stored.Main
+	shares, commands, pointer, office, main := d.shares, d.commands, d.pointer, d.office, c.stored.Main
 	c.mu.Unlock()
 	if len(shares) != 1 || shares[0].Name != "Docs" || !office {
 		t.Fatalf("shares = %+v, office = %v", shares, d.office)
-	}
-	if battery == nil || battery.Charge != 55 || !battery.Charging {
-		t.Fatalf("battery = %+v", battery)
 	}
 	if len(commands) != 1 || commands[0].Key != "lock" {
 		t.Fatalf("commands = %+v", commands)
@@ -348,6 +348,10 @@ func TestReadLoopRoutesEveryCapability(t *testing.T) {
 			// Their handlers start a goroutine that acts on the machine;
 			// there is no way to wait for it before the stub PATH goes
 			// away. The routing table still classes them as handled.
+			continue
+		}
+		if capabilityRouting[typ] == moduleRouted {
+			// A module handles it; this core has none registered.
 			continue
 		}
 		// Not an object: handlers that decode the body give up at once,

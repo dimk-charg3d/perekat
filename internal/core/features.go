@@ -16,6 +16,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/clipboard"
 	"github.com/charg3d/perekat/internal/desktop"
+	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/phonehost"
@@ -172,11 +173,7 @@ func (c *Core) greetClipboard(l *link.Link) {
 // ones, and they take no arguments.
 
 // Command is one entry of a device's command list.
-type Command struct {
-	Key     string `json:"key"`
-	Name    string `json:"name"`
-	Command string `json:"command"`
-}
+type Command = feature.Command
 
 // CommandsPath returns the file that defines this device's commands: a JSON
 // object mapping a short name to a shell command line.
@@ -283,18 +280,6 @@ func (c *Core) Run(query, command string) error {
 
 // Ping, ring and battery.
 
-func (c *Core) handlePing(l *link.Link, p protocol.Packet) {
-	var body struct {
-		Message string `json:"message"`
-	}
-	json.Unmarshal(p.Body, &body)
-	if body.Message == "" {
-		body.Message = "Пинг!"
-	}
-	c.log.Info("ping", "device", l.Peer.DeviceName)
-	desktop.Notify(l.Peer.DeviceName, body.Message)
-}
-
 // Ping shows a notification on the device.
 func (c *Core) Ping(query string) error {
 	l, err := c.pairedLink(query)
@@ -317,50 +302,7 @@ func (c *Core) Ring(query string) error {
 }
 
 // Battery is the charge a device reports.
-type Battery struct {
-	Charge   int  `json:"currentCharge"`
-	Charging bool `json:"isCharging"`
-}
-
-func (c *Core) handleBattery(l *link.Link, p protocol.Packet) {
-	var b Battery
-	if err := json.Unmarshal(p.Body, &b); err != nil || b.Charge < 0 {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if d := c.devices[l.Peer.DeviceID]; d != nil && d.link == l {
-		d.battery = &b
-	}
-}
-
-func (c *Core) sendBattery(l *link.Link) {
-	charge, charging, ok := desktop.Battery()
-	if ok && accepts(l.Peer, protocol.TypeBattery) {
-		send(l, protocol.TypeBattery, Battery{Charge: charge, Charging: charging})
-	}
-}
-
-// RunBattery reports this machine's battery to paired devices as it changes.
-func (c *Core) RunBattery(ctx context.Context) {
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
-	var last Battery
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		charge, charging, ok := desktop.Battery()
-		if now := (Battery{charge, charging}); ok && now != last {
-			last = now
-			for _, l := range c.pairedLinks() {
-				c.sendBattery(l)
-			}
-		}
-	}
-}
+type Battery = feature.Battery
 
 // SendInput replays mouse and keyboard actions on a device: what a phone
 // used as a remote control sends.

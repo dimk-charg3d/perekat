@@ -22,6 +22,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/event"
+	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
@@ -188,6 +189,9 @@ type Core struct {
 
 	// tasks runs request/update jobs arriving over the stream layer.
 	tasks *task.Registry
+	// modules handle the packet types and lifecycle hooks of the platform
+	// modules, when the daemon wired them in.
+	modules *feature.Registry
 }
 
 // maxIncomingHandshakes is how many connections may handshake at once.
@@ -368,6 +372,7 @@ func (c *Core) attach(l *link.Link) {
 	c.log.Info("connected", "device", l.Peer.DeviceName, "addr", l.RemoteIP(), "paired", paired, "relayed", l.Relayed)
 	c.bus.PublishTopic(event.TopicDeviceConnected, map[string]any{"id": id, "name": l.Peer.DeviceName})
 	if paired {
+		c.moduleConnected(l)
 		go c.greet(l)
 	}
 	go c.readLoop(l)
@@ -401,6 +406,9 @@ func (c *Core) readLoop(l *link.Link) {
 		// Everything but pairing is only accepted from paired devices.
 		if !c.trust.Matches(l.Peer.DeviceID, l.Cert.Raw) {
 			c.log.Debug("ignored packet from an unpaired device", "device", l.Peer.DeviceName, "type", p.Type)
+			continue
+		}
+		if c.dispatchModule(l, p) {
 			continue
 		}
 		if h, ok := routes[p.Type]; ok {
@@ -448,6 +456,7 @@ func (c *Core) noteDisconnected(l *link.Link) {
 	c.log.Info("disconnected", "device", l.Peer.DeviceName)
 	c.bus.PublishTopic(event.TopicDeviceDisconnected, map[string]any{"id": l.Peer.DeviceID, "name": l.Peer.DeviceName})
 	c.bus.PublishTopic(event.TopicLinkClosed, map[string]any{"id": l.Peer.DeviceID})
+	c.moduleDisconnected(l)
 	// Do not wait for the next discovery round: if a relay is configured, try
 	// it now so a lost direct link hands over immediately.
 	if s := c.currentRelay(); s != nil {
@@ -1044,7 +1053,6 @@ func (c *Core) greet(l *link.Link) {
 	if accepts(l.Peer, protocol.TypeRunRequest) {
 		send(l, protocol.TypeRunRequest, map[string]bool{"requestCommandList": true})
 	}
-	c.sendBattery(l)
 	c.sendShares(l)
 	c.greetKVM(l)
 	c.greetMain(l)
