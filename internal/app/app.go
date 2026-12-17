@@ -134,8 +134,8 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	}
 	defer bridge.Close()
 
-	installStreamServices(c, manager, broker)
-	defer c.SetStreamServices(nil)
+	stopStreams := installStreamServices(c, manager, broker)
+	defer stopStreams()
 
 	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager), ipc.WithMCP(bridge), ipc.WithADB(&adb.Client{})}
 	setLocalOptions(opts)

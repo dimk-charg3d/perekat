@@ -18,8 +18,9 @@ import (
 // installStreamServices connects the stream services a peer may open:
 // compute.v1, screen.v1 and input.v1. Every handler binds its policy checks to
 // the peer that opened the stream, so a remote request is authorized as that
-// device's, never as this process's.
-func installStreamServices(c *core.Core, manager *compute.Manager, broker *agentpolicy.Broker) {
+// device's, never as this process's. The returned function removes the
+// services and releases the injector.
+func installStreamServices(c *core.Core, manager *compute.Manager, broker *agentpolicy.Broker) func() {
 	// One injector is shared by the gestures; a platform that cannot inject
 	// keeps the error and reports it when a gesture arrives.
 	injector, injectErr := input.NewInjector()
@@ -46,6 +47,12 @@ func installStreamServices(c *core.Core, manager *compute.Manager, broker *agent
 			})
 		},
 	})
+	return func() {
+		c.SetStreamServices(nil)
+		if injector != nil {
+			injector.Close()
+		}
+	}
 }
 
 // authorizePeer applies the device policy to a stream request from a peer.
