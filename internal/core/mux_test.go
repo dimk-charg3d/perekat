@@ -423,3 +423,56 @@ func TestOpenStream(t *testing.T) {
 		t.Fatal("opening a stream to an unknown device succeeded")
 	}
 }
+
+// bufferStream is an in-memory stream for the client helpers.
+type bufferStream struct{ bytes.Buffer }
+
+func (b *bufferStream) Close() error             { return nil }
+func (b *bufferStream) Context() context.Context { return context.Background() }
+func (b *bufferStream) ID() uint64               { return 1 }
+func (b *bufferStream) Service() string          { return screenService }
+func (b *bufferStream) Reset(error) error        { return nil }
+func (b *bufferStream) CloseWrite() error        { return nil }
+
+func TestRequestScreenAnswers(t *testing.T) {
+	s := &bufferStream{}
+	s.WriteString(`{"width":2,"height":1,"bytes":3,"format":"png"}` + "\n" + "abc")
+	info, data, err := RequestScreen(context.Background(), s, ScreenOptions{Format: "png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Width != 2 || info.Height != 1 || info.Format != "png" || string(data) != "abc" {
+		t.Fatalf("info = %+v, data = %q", info, data)
+	}
+
+	for _, answer := range []string{
+		`{"error":"denied"}` + "\n",
+		fmt.Sprintf(`{"bytes":%d}`+"\n", MaxScreenBytes+1),
+		"not json\n",
+	} {
+		if _, _, err := RequestScreen(context.Background(), &bufferStream{Buffer: *bytes.NewBufferString(answer)}, ScreenOptions{}); err == nil {
+			t.Fatalf("answer %q was accepted", answer)
+		}
+	}
+}
+
+func TestScreenDefaults(t *testing.T) {
+	if got := screenWidth(0); got != DefaultScreenWidth {
+		t.Fatalf("default width = %d", got)
+	}
+	if got := screenWidth(MaxScreenWidth + 100); got != MaxScreenWidth {
+		t.Fatalf("wide request = %d", got)
+	}
+	if got := screenWidth(320); got != 320 {
+		t.Fatalf("small request = %d", got)
+	}
+	if got := screenTimeout(0); got != DefaultScreenTimeout {
+		t.Fatalf("default timeout = %s", got)
+	}
+	if got := screenTimeout(1); got != MinScreenTimeout {
+		t.Fatalf("tiny timeout = %s", got)
+	}
+	if got := screenTimeout(1 << 30); got != MaxScreenTimeout {
+		t.Fatalf("huge timeout = %s", got)
+	}
+}

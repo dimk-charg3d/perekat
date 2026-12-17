@@ -147,3 +147,20 @@ func mustRead(t *testing.T, resp *http.Response) []byte {
 	}
 	return data
 }
+
+func TestComputeBackendFor(t *testing.T) {
+	c := newTestCore(t)
+	if _, err := computeBackendFor(c, nil, ""); err == nil {
+		t.Fatal("local compute without a manager was accepted")
+	}
+	if _, err := computeBackendFor(c, nil, "adb:abc"); err == nil {
+		t.Fatal("compute over adb was accepted")
+	}
+	b, err := computeBackendFor(c, nil, "tablet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.(remoteCompute); !ok {
+		t.Fatalf("backend = %T, want remoteCompute", b)
+	}
+}
