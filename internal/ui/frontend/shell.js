@@ -212,6 +212,7 @@ async function show(next) {
   } else if (view.kind === "agents") {
     $("view").replaceChildren(await renderAgents());
     agentLoadApprovals();
+    agentLoadGestureApprovals();
     agentLoadAudit();
   } else if (view.kind === "settings") {
     try {

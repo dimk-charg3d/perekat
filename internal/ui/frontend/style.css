@@ -882,6 +882,49 @@ label > select { height: 40px; padding: 0 10px; background: var(--bg); border: 1
 .agent-task-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .agent-task-bar i { display: block; height: 100%; background: var(--accent); transition: width var(--dur-2) var(--ease); }
 
+/* Local AI: a calm chat with the model that runs here. */
+.agent-local-head { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.agent-local-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.agent-local-dot.on { background: var(--ok); }
+.agent-local-dot.off { background: var(--danger); }
+.agent-local-fields { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
+.agent-local-fields .agent-field { flex: 1; min-width: 180px; }
+.agent-local-fields select { height: 38px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--text); font: inherit; }
+.agent-chat { display: flex; flex-direction: column; gap: var(--sp-2); }
+.agent-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  min-height: 48px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.agent-chat-msg { max-width: 92%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-chat-msg.user { align-self: flex-end; background: var(--accent); color: #fff; }
+.agent-chat-msg.assistant { align-self: flex-start; background: var(--line); }
+.agent-chat-msg.note { align-self: stretch; padding: 2px 4px; background: transparent; color: var(--muted); font-size: var(--text-sm); }
+.agent-chat-input { display: flex; align-items: flex-end; gap: var(--sp-2); }
+.agent-chat-input textarea {
+  flex: 1;
+  min-height: 38px;
+  max-height: 120px;
+  padding: 9px 10px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font: inherit;
+}
+.agent-shot { max-width: 100%; border-radius: var(--radius-md); box-shadow: inset 0 0 0 1px var(--line); }
+.agent-local-approvals { display: flex; flex-direction: column; gap: var(--sp-2); }
+.agent-local-approvals[hidden] { display: none; }
+.agent-local-approvals h3 { margin: 0; font-size: var(--text-sm); color: var(--muted); font-weight: 600; }
+
 @media (max-width: 900px) {
   .agent-table th:nth-child(3), .agent-table td:nth-child(3) { display: none; }
 }
