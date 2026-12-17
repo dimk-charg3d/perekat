@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -275,7 +276,7 @@ func Process(raw []byte, opt CaptureOptions) ([]byte, error) {
 	if opt.MaxHeight > 0 {
 		scale = min(scale, float64(opt.MaxHeight)/float64(cfg.Height))
 	}
-	if scale >= 1 && format == "png" {
+	if scale >= 1 && format == "png" && bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")) {
 		// Nothing to change: the device's own PNG is already what was asked.
 		return raw, nil
 	}
@@ -376,6 +377,7 @@ func Keys() []string {
 	for k := range keys {
 		out = append(out, k)
 	}
+	sort.Strings(out)
 	return out
 }
 
@@ -403,6 +405,9 @@ func safeText(r rune) bool {
 func (c *Client) Text(ctx context.Context, serial, text string) error {
 	if text == "" {
 		return errors.New("adb: empty text")
+	}
+	if strings.HasPrefix(text, "-") {
+		return errors.New("adb: text must not start with a dash, the input command would read it as an option")
 	}
 	var b strings.Builder
 	for _, r := range text {

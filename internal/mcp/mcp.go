@@ -32,7 +32,7 @@ const (
 	maxClipsLimit        = 100
 	defaultLogBytes      = 64 << 10
 	maxLogBytes          = 1 << 20
-	defaultCaptureWidth  = 1920
+	defaultCaptureWidth  = 1600
 	defaultCaptureHeight = 1080
 	maxCaptureBytes      = 4 << 20
 )

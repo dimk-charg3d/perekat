@@ -13,7 +13,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -237,68 +236,6 @@ func openOn(t *testing.T, a, b *Core, service string) stream.Stream {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
-}
-
-func TestStreamFSFileRoundTrip(t *testing.T) {
-	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
-	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
-	pairCores(t, a, b)
-	connectCores(t, a, b)
-
-	path := filepath.Join(b.dir, "streamed.bin")
-	content := []byte("first line\nsecond line\n")
-
-	// put: header, raw bytes, half close.
-	up := openOn(t, a, b, fsService)
-	if _, err := fmt.Fprintf(up, `{"op":"put","path":%q}`+"\n", path); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := up.Write(content); err != nil {
-		t.Fatal(err)
-	}
-	if err := up.CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(io.Discard, up); err != nil {
-		t.Fatalf("waiting for the put: %v", err)
-	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != string(content) {
-		t.Fatalf("written file = %q, %v", got, err)
-	}
-
-	// get: the same bytes come back, streamed.
-	down := openOn(t, a, b, fsService)
-	if _, err := fmt.Fprintf(down, `{"op":"get","path":%q,"offset":6}`+"\n", path); err != nil {
-		t.Fatal(err)
-	}
-	got, err := io.ReadAll(down)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(content[6:]) {
-		t.Fatalf("read back %q, want %q", got, content[6:])
-	}
-}
-
-// A peer cannot use fs.v1 to reach outside what the file access settings and
-// the path sandbox allow.
-func TestStreamFSRespectsSandbox(t *testing.T) {
-	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
-	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
-	pairCores(t, a, b)
-	connectCores(t, a, b)
-
-	b.settingsMu.Lock()
-	b.stored.FileAccessOff = true
-	b.settingsMu.Unlock()
-
-	s := openOn(t, a, b, fsService)
-	if _, err := fmt.Fprintf(s, `{"op":"get","path":%q}`+"\n", filepath.Join(b.dir, "settings.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.ReadAll(s); err == nil {
-		t.Fatal("a get succeeded while file access was off")
-	}
 }
 
 func TestStreamComputeService(t *testing.T) {

@@ -25,12 +25,11 @@ import (
 	"github.com/charg3d/perekat/internal/task"
 )
 
-// The stream services of a perekat link. task.run is built in; compute.v1 is
-// installed by the daemon assembly; fs.v1 and screen.v1 are served here.
+// The stream services of a perekat link. task.run is built in; compute.v1,
+// screen.v1 and input.v1 are installed by the daemon assembly.
 const (
 	taskService    = "task.run"
 	computeService = compute.ServiceCompute
-	fsService      = "fs.v1"
 	screenService  = "screen.v1"
 	inputService   = "input.v1"
 )
@@ -159,7 +158,6 @@ func (c *Core) startMux(l *link.Link) (*stream.Mux, chan protocol.Packet) {
 				c.bus.PublishTopic(event.TopicTaskState, u)
 			})
 		},
-		fsService: c.fsStreamHandler(l),
 	}
 	if svc := c.streamServicesFor(); svc != nil {
 		if svc.Compute != nil {
@@ -188,7 +186,7 @@ func (c *Core) startMux(l *link.Link) (*stream.Mux, chan protocol.Packet) {
 // daemon does not serve.
 func (c *Core) authorizeStream(peer protocol.Identity, service string) error {
 	switch service {
-	case taskService, fsService:
+	case taskService:
 		return nil
 	case computeService, screenService, inputService:
 		if c.hasStreamService(service) {
@@ -215,103 +213,6 @@ func (c *Core) taskHealth(ctx context.Context, req task.Request, emit func(task.
 	}
 	emit(task.Update{State: task.StateRunning, Progress: 1, Message: "done"})
 	return json.Marshal(out)
-}
-
-// --- fs.v1: whole files over a mux stream -----------------------------------
-
-// fsStreamChunk is how many bytes one stream frame carries.
-const fsStreamChunk = 64 << 10
-
-// fsStreamRequest is the header line of an fs.v1 stream.
-type fsStreamRequest struct {
-	// Op is "put" (the sender writes a file here) or "get" (the sender reads
-	// one from here). After the header a put carries the raw bytes.
-	Op     string `json:"op"`
-	Path   string `json:"path"`
-	Offset int64  `json:"offset,omitempty"`
-}
-
-// fsStreamHandler serves fs.v1 for one link. Every operation goes through
-// serveFS, so the file access settings, the shares and the path sandbox apply
-// exactly as they do to perekat.fs packets.
-func (c *Core) fsStreamHandler(l *link.Link) stream.ServiceHandler {
-	return func(ctx context.Context, s stream.Stream) error {
-		br := bufio.NewReaderSize(s, fsStreamChunk)
-		line, err := br.ReadBytes('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return fmt.Errorf("fs stream: read request: %w", err)
-		}
-		var req fsStreamRequest
-		if err := json.Unmarshal(line, &req); err != nil {
-			return fmt.Errorf("fs stream: decode request: %w", err)
-		}
-		switch req.Op {
-		case "put":
-			return c.fsStreamPut(ctx, l, br, req)
-		case "get":
-			return c.fsStreamGet(ctx, l, s, req)
-		default:
-			return fmt.Errorf("fs stream: unknown operation %q", req.Op)
-		}
-	}
-}
-
-// fsStreamPut writes the bytes of a stream into a file, chunk by chunk: the
-// whole file is never held in memory.
-func (c *Core) fsStreamPut(ctx context.Context, l *link.Link, r io.Reader, req fsStreamRequest) error {
-	offset := max(req.Offset, 0)
-	if offset == 0 {
-		if _, err := c.serveFS(ctx, l, FSRequest{Op: "create", Path: req.Path}, false); err != nil {
-			return err
-		}
-	}
-	buf := make([]byte, fsStreamChunk)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, err := r.Read(buf)
-		if n > 0 {
-			if _, werr := c.serveFS(ctx, l, FSRequest{Op: "write", Path: req.Path, Offset: offset, Data: buf[:n]}, false); werr != nil {
-				return werr
-			}
-			offset += int64(n)
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-	}
-	// A shorter file written over a longer one leaves no stale tail.
-	_, err := c.serveFS(ctx, l, FSRequest{Op: "truncate", Path: req.Path, Size: offset}, false)
-	return err
-}
-
-// fsStreamGet sends a file as raw bytes, chunk by chunk.
-func (c *Core) fsStreamGet(ctx context.Context, l *link.Link, s stream.Stream, req fsStreamRequest) error {
-	offset := max(req.Offset, 0)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		res, err := c.serveFS(ctx, l, FSRequest{Op: "read", Path: req.Path, Offset: offset, Length: fsStreamChunk}, false)
-		if err != nil {
-			return err
-		}
-		if len(res.Data) == 0 {
-			break
-		}
-		if _, err := s.Write(res.Data); err != nil {
-			return err
-		}
-		offset += int64(len(res.Data))
-		if len(res.Data) < fsStreamChunk {
-			break
-		}
-	}
-	return s.CloseWrite()
 }
 
 // --- screen.v1: a bounded screenshot ----------------------------------------
