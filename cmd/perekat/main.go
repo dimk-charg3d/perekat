@@ -59,6 +59,11 @@ For AI agents:
                             jetbrains, codex)
   perekat mcp install --client <client> [--dry-run]   write it to the client's config
 
+Local AI, offline:
+  perekat ask [-device <id>] [-model <name>] "<question>"
+                            ask a local model, optionally about a device
+  perekat llm doctor        check for a local model server (Ollama, llama.cpp, LM Studio)
+
 Remote access, for devices that are not on the same network:
   perekat relay                         show the status and the code other devices join with
   perekat relay setup [user@]host[:port]   install a relay server on your own VPS over SSH
@@ -112,6 +117,10 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return c.Ring(args[0]) })
 	case cmd == "mcp":
 		err = mcpCommand(args)
+	case cmd == "ask":
+		err = askCommand(args)
+	case cmd == "llm":
+		err = llmCommand(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
