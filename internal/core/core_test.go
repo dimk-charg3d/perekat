@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -325,15 +324,6 @@ func TestPeerUpdates(t *testing.T) {
 	c.handleShares(l, shares)
 	if len(d.shares) != 1 || d.shares[0].Name != "Docs" || !d.office {
 		t.Fatalf("shares = %+v, office = %v", d.shares, d.office)
-	}
-
-	list, _ := json.Marshal(map[string]map[string]string{
-		"lock": {"name": "Lock", "command": "loginctl lock-session"},
-	})
-	commands, _ := protocol.New(protocol.TypeRunCommand, map[string]any{"commandList": string(list)})
-	c.handleCommandList(l, commands)
-	if len(d.commands) != 1 || d.commands[0].Key != "lock" || d.commands[0].Name != "Lock" {
-		t.Fatalf("commands = %+v", d.commands)
 	}
 
 	hello, _ := protocol.New(protocol.TypeKVM, kvmPacket{Op: "hello", Pointer: true})

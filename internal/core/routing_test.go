@@ -144,8 +144,8 @@ var capabilityRouting = map[string]capabilityRoute{
 	protocol.TypeClipboard:        routed,
 	protocol.TypeClipboardConnect: routed,
 	protocol.TypeShare:            routed,
-	protocol.TypeRunCommand:       routed,
-	protocol.TypeRunRequest:       routed,
+	protocol.TypeRunCommand:       moduleRouted, // features/runcommand
+	protocol.TypeRunRequest:       moduleRouted, // features/runcommand
 	protocol.TypePing:             moduleRouted, // features/ping
 	protocol.TypeRing:             moduleRouted, // features/ping
 	protocol.TypeBattery:          moduleRouted, // features/battery
@@ -269,10 +269,6 @@ func TestReadLoopDispatchesPaired(t *testing.T) {
 		"shares": []Share{{Name: "Docs", Path: "/docs"}},
 		"office": true,
 	})
-	list, _ := json.Marshal(map[string]map[string]string{
-		"lock": {"name": "Lock", "command": "loginctl lock-session"},
-	})
-	sendBody(protocol.TypeRunCommand, map[string]any{"commandList": string(list)})
 	sendBody(protocol.TypeKVM, kvmPacket{Op: "hello", Pointer: true})
 	sendBody(protocol.TypeMain, mainPacket{ID: testPeerID, Time: time.Now().UnixMilli()})
 	sendBody(protocol.TypeClipboardConnect, clipboardBody{Content: "older", Timestamp: clipTime - 1000})
@@ -288,13 +284,10 @@ func TestReadLoopDispatchesPaired(t *testing.T) {
 	}
 
 	c.mu.Lock()
-	shares, commands, pointer, office, main := d.shares, d.commands, d.pointer, d.office, c.stored.Main
+	shares, pointer, office, main := d.shares, d.pointer, d.office, c.stored.Main
 	c.mu.Unlock()
 	if len(shares) != 1 || shares[0].Name != "Docs" || !office {
 		t.Fatalf("shares = %+v, office = %v", shares, d.office)
-	}
-	if len(commands) != 1 || commands[0].Key != "lock" {
-		t.Fatalf("commands = %+v", commands)
 	}
 	if !pointer {
 		t.Fatal("the pointer capability was not recorded")

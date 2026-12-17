@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -208,59 +207,6 @@ func (c *Core) sendCommandList(l *link.Link) {
 	send(l, protocol.TypeRunCommand, map[string]any{"commandList": string(encoded), "canAddCommand": false})
 }
 
-func (c *Core) handleRunRequest(l *link.Link, p protocol.Packet) {
-	var body struct {
-		RequestCommandList bool   `json:"requestCommandList"`
-		Key                string `json:"key"`
-	}
-	if err := json.Unmarshal(p.Body, &body); err != nil {
-		return
-	}
-	if body.RequestCommandList {
-		c.sendCommandList(l)
-	}
-	if body.Key == "" {
-		return
-	}
-	command, ok := c.localCommands()[body.Key]
-	if !ok {
-		c.log.Warn("asked to run an unknown command", "device", l.Peer.DeviceName, "command", body.Key)
-		return
-	}
-	c.log.Info("running command", "device", l.Peer.DeviceName, "command", body.Key)
-	cmd := desktop.Shell(command)
-	if err := cmd.Start(); err != nil {
-		c.log.Warn("command failed to start", "command", body.Key, "err", err)
-		return
-	}
-	go cmd.Wait()
-}
-
-func (c *Core) handleCommandList(l *link.Link, p protocol.Packet) {
-	var body struct {
-		CommandList string `json:"commandList"`
-	}
-	if err := json.Unmarshal(p.Body, &body); err != nil || body.CommandList == "" {
-		return
-	}
-	var list map[string]commandEntry
-	if err := json.Unmarshal([]byte(body.CommandList), &list); err != nil {
-		return
-	}
-	list = clipCommands(list)
-	commands := make([]Command, 0, len(list))
-	for key, entry := range list {
-		commands = append(commands, Command{Key: key, Name: entry.Name, Command: entry.Command})
-	}
-	sort.Slice(commands, func(i, j int) bool { return commands[i].Name < commands[j].Name })
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if d := c.devices[l.Peer.DeviceID]; d != nil && d.link == l {
-		d.commands = commands
-	}
-}
-
 // Run triggers one of the commands a device offers, chosen by key or name.
 func (c *Core) Run(query, command string) error {
 	l, err := c.pairedLink(query)
@@ -365,18 +311,7 @@ const (
 	notifyTextMax  = 4096
 	notifyAppMax   = 128
 	notifyKeyMax   = 128
-
-	commandListMaxEntries = 256
-	commandKeyMax         = 128
-	commandNameMax        = 256
-	commandLineMax        = 4096
 )
-
-// commandEntry is one command a device offers.
-type commandEntry struct {
-	Name    string
-	Command string
-}
 
 // clipText cuts s to at most max bytes without splitting a character.
 func clipText(s string, max int) string {
@@ -396,21 +331,6 @@ func clipNotification(n Notification) Notification {
 	n.App = clipText(n.App, notifyAppMax)
 	n.Key = clipText(n.Key, notifyKeyMax)
 	return n
-}
-
-// clipCommands bounds a command list a device sent.
-func clipCommands(list map[string]commandEntry) map[string]commandEntry {
-	out := make(map[string]commandEntry, min(len(list), commandListMaxEntries))
-	for key, entry := range list {
-		if len(out) == commandListMaxEntries {
-			break
-		}
-		out[clipText(key, commandKeyMax)] = commandEntry{
-			Name:    clipText(entry.Name, commandNameMax),
-			Command: clipText(entry.Command, commandLineMax),
-		}
-	}
-	return out
 }
 
 type notifications struct {

@@ -28,8 +28,6 @@ func (c *Core) packetRoutes() map[string]packetHandler {
 		protocol.TypeClipboard:        c.handleClipboard,
 		protocol.TypeClipboardConnect: c.handleClipboard,
 		protocol.TypeShare:            c.handleShare,
-		protocol.TypeRunRequest:       c.handleRunRequest,
-		protocol.TypeRunCommand:       c.handleCommandList,
 		protocol.TypeFSRequest:        c.handleFSRequest,
 		protocol.TypeFSResponse: func(_ *link.Link, p protocol.Packet) {
 			c.handleFSResponse(p)

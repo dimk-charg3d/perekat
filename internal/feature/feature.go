@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"os/exec"
 
 	"github.com/charg3d/perekat/internal/event"
 	"github.com/charg3d/perekat/internal/task"
@@ -199,6 +200,8 @@ type Desktop interface {
 	PauseMedia() []string
 	ResumeMedia(paused []string)
 	DownloadsDir() string
+	// Shell builds the command that runs a shell command line.
+	Shell(command string) *exec.Cmd
 }
 
 // TrustView is the pairing state of the devices.

@@ -16,6 +16,7 @@ import (
 	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/features/battery"
 	"github.com/charg3d/perekat/internal/features/ping"
+	"github.com/charg3d/perekat/internal/features/runcommand"
 	"github.com/charg3d/perekat/internal/identity"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/ipc"
@@ -114,6 +115,7 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	modules := feature.NewRegistry()
 	modules.Register(battery.New())
 	modules.Register(ping.New())
+	modules.Register(runcommand.New())
 	host := &moduleHost{log: log, core: c, settings: moduleSettings, dir: dir, trust: store}
 	if err := modules.InitAll(host); err != nil {
 		return fail(err)

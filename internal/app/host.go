@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"os/exec"
 
 	"github.com/charg3d/perekat/internal/clipboard"
 	"github.com/charg3d/perekat/internal/core"
@@ -66,6 +67,9 @@ func (desktopService) Battery() (int, bool, bool) {
 func (desktopService) PauseMedia() []string        { return desktop.PauseMedia() }
 func (desktopService) ResumeMedia(paused []string) { desktop.ResumeMedia(paused) }
 func (desktopService) DownloadsDir() string        { return desktop.DownloadsDir() }
+func (desktopService) Shell(command string) *exec.Cmd {
+	return desktop.Shell(command)
+}
 
 // trustView is the pairing state of the trust store.
 type trustView struct{ store *trust.Store }

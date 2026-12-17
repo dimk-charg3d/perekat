@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os/exec"
 	"sort"
 	"sync"
 
@@ -205,6 +206,7 @@ type Desktop struct {
 	HasBattery    bool
 	Paused        []string
 	Resumed       []string
+	Shells        []string
 	Downloads     string
 }
 
@@ -282,6 +284,21 @@ func (d *Desktop) ResumeMedia(paused []string) {
 }
 
 func (d *Desktop) DownloadsDir() string { return d.Downloads }
+
+// Shell records the command line and returns a harmless command.
+func (d *Desktop) Shell(command string) *exec.Cmd {
+	d.mu.Lock()
+	d.Shells = append(d.Shells, command)
+	d.mu.Unlock()
+	return exec.Command("true")
+}
+
+// Shelled returns the command lines run so far.
+func (d *Desktop) Shelled() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.Shells...)
+}
 
 // Trust is an in-memory TrustView.
 type Trust struct {
