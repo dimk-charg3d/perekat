@@ -12,13 +12,15 @@ import (
 
 // Event is something the application should do.
 type Event struct {
-	// Type is clipboard, notify, ring, lock or reply.
+	// Type is clipboard, notify, ring, lock, reply, gesture, screen or ui.
 	Type  string `json:"type"`
 	Text  string `json:"text,omitempty"`
 	Title string `json:"title,omitempty"`
 	Body  string `json:"body,omitempty"`
 	// Key names the notification a reply is for.
 	Key string `json:"key,omitempty"`
+	// Gesture is a touch or key action for the accessibility service.
+	Gesture *Gesture `json:"gesture,omitempty"`
 }
 
 var (

@@ -8,7 +8,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"github.com/charg3d/perekat/internal/app"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/discovery"
+	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/identity"
 	"github.com/charg3d/perekat/internal/ipc"
 	"github.com/charg3d/perekat/internal/phonehost"
@@ -75,7 +78,7 @@ func Run(ctx context.Context, log *slog.Logger, configDir, downloadDir, deviceNa
 
 // hostRoutes are the calls the application makes on its own behalf.
 func hostRoutes(c *core.Core) http.Handler {
-	mux := http.NewServeMux()
+	mux := bridgeRoutes()
 	// next hands over one thing to do, or nothing after a while, so the
 	// application can keep a request open instead of polling.
 	mux.HandleFunc("GET /host/next", func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +119,92 @@ func hostRoutes(c *core.Core) http.Handler {
 		SetNetworks(list)
 		c.Refresh()
 	})
+	// state is what the daemon announces and how its links are doing, for
+	// the application's status notification.
+	mux.HandleFunc("GET /host/state", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(HostState(c))
+	})
 	return mux
+}
+
+// bridgeRoutes are the calls from the application about what only it can do:
+// capture the screen, read the accessibility tree, replay touches.
+func bridgeRoutes() *http.ServeMux {
+	mux := http.NewServeMux()
+	// screen receives one frame of the display, captured on demand after
+	// the daemon asked for it. An error in the query says why there is none.
+	mux.HandleFunc("POST /host/screen", func(w http.ResponseWriter, r *http.Request) {
+		if msg := r.URL.Query().Get("error"); msg != "" {
+			phonehost.ScreenFailed(errors.New(msg))
+			return
+		}
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
+		if err != nil {
+			phonehost.ScreenFailed(err)
+			return
+		}
+		phonehost.ScreenFrame(data)
+	})
+	// ui receives the accessibility tree of the screen in front.
+	mux.HandleFunc("POST /host/ui", func(w http.ResponseWriter, r *http.Request) {
+		if msg := r.URL.Query().Get("error"); msg != "" {
+			phonehost.UITreeFailed(errors.New(msg))
+			return
+		}
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		if err != nil {
+			phonehost.UITreeFailed(err)
+			return
+		}
+		phonehost.UITreeJSON(data)
+	})
+	// accessibility reports whether the service that replays touches is on.
+	mux.HandleFunc("POST /host/accessibility", func(w http.ResponseWriter, r *http.Request) {
+		var state struct {
+			Active bool `json:"active"`
+		}
+		if json.NewDecoder(r.Body).Decode(&state) != nil {
+			return
+		}
+		phonehost.SetAccessibility(state.Active)
+	})
+	return mux
+}
+
+// State is the part of the daemon the Android application shows: the
+// capabilities of perekat.caps, their limits, and the health of each link.
+type State struct {
+	Caps          map[string]int    `json:"caps"`
+	Limits        core.Limits       `json:"limits"`
+	Devices       []core.DeviceInfo `json:"devices"`
+	Accessibility bool              `json:"accessibility"`
+}
+
+// HostState collects the current state of the daemon.
+func HostState(c *core.Core) State {
+	devices := c.Devices()
+	if devices == nil {
+		devices = []core.DeviceInfo{}
+	}
+	return stateOf(core.LocalCapabilities(), core.DefaultLimits(), devices, phonehost.Accessibility())
+}
+
+// stateOf builds the state from its parts, so the shape the application reads
+// is testable without a running daemon.
+func stateOf(capabilities []feature.Capability, limits core.Limits, devices []core.DeviceInfo, accessibility bool) State {
+	caps := make(map[string]int)
+	for _, capability := range capabilities {
+		caps[capability.Name] = capability.Version.Major
+	}
+	if devices == nil {
+		devices = []core.DeviceInfo{}
+	}
+	return State{
+		Caps:          caps,
+		Limits:        limits,
+		Devices:       devices,
+		Accessibility: accessibility,
+	}
 }
 
 // SetNetworks records the phone's addresses, each given as "address/prefix
