@@ -13,8 +13,14 @@
 //   GET  /agent/mcp                          AgentMCP()
 //   PUT  /agent/mcp                          SaveAgentMCP(http)
 //   POST /agent/mcp/check                    CheckAgentMCP()
+//   GET  /llm/models                         LLMModels()
+//   POST /llm/ask                            Ask(request)
+//   GET  /screen?device=<id>                  Screen(id)
 //
 // A decision is "allow_once", "allow_15m" or "deny" (spec §7.3).
+//
+// The local AI and the screenshot are optional routes: the page opens without
+// them and says so, exactly as it does for the broker.
 
 const agentData = (() => {
   const web = !!api.web;
@@ -60,5 +66,108 @@ const agentData = (() => {
     mcp: () => call(["AgentMCP"], "GET", "/agent/mcp"),
     saveMCP: (http) => call(["SaveAgentMCP"], "PUT", "/agent/mcp", { http }, [http]),
     checkMCP: () => call(["CheckAgentMCP"], "POST", "/agent/mcp/check"),
+    models: () => call(["LLMModels"], "GET", "/llm/models"),
+    ask,
+    screen,
   };
+
+  // ask sends one question to the local model. In the web API an answer may
+  // stream as server-sent events; onDelta receives each text delta. The
+  // answer resolves to {ok:true, value:{text, image}}. A missing route is
+  // reported, never answered with made-up text.
+  async function ask(body, onDelta) {
+    if (app) {
+      if (typeof app.Ask !== "function") return { ok: false, missing: true };
+      try {
+        return { ok: true, value: await app.Ask(body) };
+      } catch (err) {
+        return { ok: false, error: String(err) };
+      }
+    }
+    if (!web) return { ok: false, missing: true };
+    try {
+      const res = await fetch("/api/llm/ask", {
+        method: "POST",
+        headers: { "X-Perekat-Token": token(), "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.status === 404 || res.status === 405) return { ok: false, missing: true };
+      if (!res.ok) return { ok: false, error: (await res.text()).trim() || res.statusText };
+      const type = res.headers.get("Content-Type") || "";
+      if (type.includes("text/event-stream") && res.body) return { ok: true, value: await readAskStream(res.body, onDelta) };
+      const raw = (await res.text()).trim();
+      return { ok: true, value: raw ? JSON.parse(raw) : null };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  }
+
+  // readAskStream reads "data:" JSON events until the stream ends. An event is
+  // {delta} for one piece of text, {text} for a whole answer, {image} for a
+  // picture and {error} for a failure.
+  async function readAskStream(stream, onDelta) {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const answer = { text: "", image: "" };
+    const handle = (data) => {
+      if (!data || data === "[DONE]") return null;
+      let ev;
+      try {
+        ev = JSON.parse(data);
+      } catch (err) {
+        return null;
+      }
+      if (ev.error) return String(ev.error);
+      if (typeof ev.delta === "string") {
+        answer.text += ev.delta;
+        if (onDelta) onDelta(ev.delta);
+      }
+      if (typeof ev.text === "string") answer.text = ev.text;
+      if (typeof ev.image === "string") answer.image = ev.image;
+      return null;
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        for (const line of frame.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          const err = handle(line.slice(5).trim());
+          if (err) throw new Error(err);
+        }
+      }
+    }
+    return answer;
+  }
+
+  // screen reads one frame of a device. The web API answers a picture, so it
+  // becomes an object URL the page can show; a desktop binding may answer a
+  // data URI instead.
+  async function screen(device) {
+    if (app) {
+      if (typeof app.Screen !== "function") return { ok: false, missing: true };
+      try {
+        return { ok: true, value: await app.Screen(device || "") };
+      } catch (err) {
+        return { ok: false, error: String(err) };
+      }
+    }
+    if (!web) return { ok: false, missing: true };
+    try {
+      const res = await fetch("/api/screen?device=" + encodeURIComponent(device || ""), {
+        headers: { "X-Perekat-Token": token() },
+      });
+      if (res.status === 404 || res.status === 405) return { ok: false, missing: true };
+      if (!res.ok) return { ok: false, error: (await res.text()).trim() || res.statusText };
+      const blob = await res.blob();
+      return { ok: true, value: { url: URL.createObjectURL(blob), type: blob.type } };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  }
 })();

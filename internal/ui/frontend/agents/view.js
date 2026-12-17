@@ -210,6 +210,7 @@ function agentApprovalRow(a) {
     }
     toast(t("agentDecided"));
     agentLoadApprovals();
+    if (typeof agentLoadGestureApprovals === "function") agentLoadGestureApprovals();
   };
   const buttons = [
     agentButton(t("agentAllow"), () => decide("allow_once"), "primary"),
@@ -312,6 +313,8 @@ async function renderAgents() {
     agents.watching = true;
     perekatEvents.on("approval.requested", agentLoadApprovals);
     perekatEvents.on("approval.decided", agentLoadApprovals);
+    perekatEvents.on("approval.requested", agentLoadGestureApprovals);
+    perekatEvents.on("approval.decided", agentLoadGestureApprovals);
     perekatEvents.on("task.state", agentLoadAudit);
   }
   clearInterval(agents.timer);
@@ -322,14 +325,15 @@ async function renderAgents() {
       return;
     }
     agentLoadApprovals();
+    agentLoadGestureApprovals();
     agentLoadAudit();
   }, 4000);
 
-  const [policy, mcp] = await Promise.all([agentData.policy(), agentData.mcp()]);
+  const [policy, mcp, models] = await Promise.all([agentData.policy(), agentData.mcp(), agentData.models()]);
   return h(
     "div",
     { class: "page agents" },
     h("header", {}, h("span", { class: "head-icon", icon: "agent" }), h("div", { class: "head-text" }, h("h1", {}, t("agentsTitle")), h("p", { class: "muted" }, t("agentsIntro")))),
-    h("div", { class: "body" }, agentMCPCard(mcp), agentPolicyCard(policy), agentApprovalsCard(), agentAuditCard()),
+    h("div", { class: "body" }, agentLocalAICard(models), agentMCPCard(mcp), agentPolicyCard(policy), agentApprovalsCard(), agentAuditCard()),
   );
 }
