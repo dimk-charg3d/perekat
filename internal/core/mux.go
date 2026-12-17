@@ -32,6 +32,7 @@ const (
 	computeService = compute.ServiceCompute
 	fsService      = "fs.v1"
 	screenService  = "screen.v1"
+	inputService   = "input.v1"
 )
 
 // streamLink feeds the mux the perekat.stream packets forwarded by the link's
@@ -75,6 +76,9 @@ type StreamServices struct {
 	// Screen serves screen.v1. The daemon builds it from the broker and the
 	// platform capture.
 	Screen func(peer protocol.Identity) stream.ServiceHandler
+	// Input serves input.v1. The daemon binds it to the broker and the
+	// platform gesture injector.
+	Input func(peer protocol.Identity) stream.ServiceHandler
 }
 
 // streamServicesFor holds the services of each core. It lives here, next to
@@ -114,6 +118,8 @@ func (c *Core) hasStreamService(service string) bool {
 		return svc.Compute != nil
 	case screenService:
 		return svc.Screen != nil
+	case inputService:
+		return svc.Input != nil
 	}
 	return false
 }
@@ -162,6 +168,9 @@ func (c *Core) startMux(l *link.Link) (*stream.Mux, chan protocol.Packet) {
 		if svc.Screen != nil {
 			handlers[screenService] = svc.Screen(l.Peer)
 		}
+		if svc.Input != nil {
+			handlers[inputService] = svc.Input(l.Peer)
+		}
 	}
 	for name, h := range handlers {
 		if err := m.Handle(name, h); err != nil {
@@ -181,7 +190,7 @@ func (c *Core) authorizeStream(peer protocol.Identity, service string) error {
 	switch service {
 	case taskService, fsService:
 		return nil
-	case computeService, screenService:
+	case computeService, screenService, inputService:
 		if c.hasStreamService(service) {
 			return nil
 		}
