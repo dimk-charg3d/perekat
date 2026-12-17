@@ -158,8 +158,8 @@ func (c *Client) Open(_ context.Context, device, path string) error {
 	return c.api.FSOpen(device, path)
 }
 
-func (c *Client) Screen(ctx context.Context, device string, maxBytes int64) ([]byte, error) {
-	return c.api.Screen(ctx, device, maxBytes)
+func (c *Client) Screen(ctx context.Context, device string, maxWidth int, maxBytes int64) ([]byte, error) {
+	return c.api.Screen(ctx, device, maxWidth, maxBytes)
 }
 
 func (c *Client) Commands(_ context.Context, device string) ([]Command, error) {
@@ -184,24 +184,32 @@ func (c *Client) Run(_ context.Context, device, command string) error {
 	return c.api.Run(device, command)
 }
 
-func (c *Client) ComputeRecipes(ctx context.Context) ([]compute.Info, error) {
-	return c.api.ComputeRecipes(ctx)
+func (c *Client) ComputeRecipes(ctx context.Context, device string) ([]compute.Info, error) {
+	return c.api.ComputeRecipes(ctx, device)
 }
 
-func (c *Client) ComputeSubmit(ctx context.Context, req compute.SubmitRequest) (compute.Task, error) {
-	return c.api.ComputeSubmit(ctx, req)
+func (c *Client) ComputeSubmit(ctx context.Context, device string, req compute.SubmitRequest) (compute.Task, error) {
+	return c.api.ComputeSubmit(ctx, device, req)
 }
 
-func (c *Client) ComputeStatus(ctx context.Context, id string) (compute.Task, error) {
-	return c.api.ComputeStatus(ctx, id)
+func (c *Client) ComputeStatus(ctx context.Context, device, id string) (compute.Task, error) {
+	return c.api.ComputeStatus(ctx, device, id)
 }
 
-func (c *Client) ComputeLogs(ctx context.Context, id string, offset int64, limit int) ([]byte, bool, error) {
-	return c.api.ComputeLogs(ctx, id, offset, limit)
+func (c *Client) ComputeLogs(ctx context.Context, device, id string, offset int64, limit int) ([]byte, bool, error) {
+	return c.api.ComputeLogs(ctx, device, id, offset, limit)
 }
 
-func (c *Client) ComputeCancel(ctx context.Context, id string) error {
-	return c.api.ComputeCancel(ctx, id)
+func (c *Client) ComputeCancel(ctx context.Context, device, id string) error {
+	return c.api.ComputeCancel(ctx, device, id)
+}
+
+func (c *Client) Gesture(ctx context.Context, g ipc.DeviceGesture) error {
+	return c.api.Gesture(ctx, g)
+}
+
+func (c *Client) UITree(ctx context.Context, device string) (ipc.UITreeAnswer, error) {
+	return c.api.UITree(ctx, device)
 }
 
 func (c *Client) Authorize(ctx context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {

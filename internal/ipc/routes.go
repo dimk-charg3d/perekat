@@ -11,6 +11,8 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
+	"github.com/charg3d/perekat/internal/adb"
+	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/deploy"
 	"github.com/charg3d/perekat/internal/desktop"
@@ -39,8 +41,8 @@ func act(do func(device string, r *http.Request) error) http.HandlerFunc {
 	}
 }
 
-func registerDeviceRoutes(c *core.Core) []route {
-	return []route{
+func registerDeviceRoutes(c *core.Core, broker *agentpolicy.Broker, adbClient *adb.Client) []route {
+	return append([]route{
 		{http.MethodGet, "/self", func(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(c.Self())
 		}},
@@ -133,22 +135,7 @@ func registerDeviceRoutes(c *core.Core) []route {
 			desktop.Notify(body.Title, body.Body)
 			w.WriteHeader(http.StatusNoContent)
 		}},
-		// screen captures this device's display as PNG. Capturing another
-		// device is not supported.
-		{http.MethodGet, "/screen", func(w http.ResponseWriter, r *http.Request) {
-			if d := r.URL.Query().Get("device"); d != "" && d != core.SelfDevice {
-				WriteError(w, http.StatusBadRequest, "bad_request", "screen capture is only available on this device")
-				return
-			}
-			png, err := desktop.Capture()
-			if err != nil {
-				WriteError(w, http.StatusInternalServerError, "capture_failed", err.Error())
-				return
-			}
-			w.Header().Set("Content-Type", "image/png")
-			w.Write(png)
-		}},
-	}
+	}, registerRemoteRoutes(c, broker, adbClient)...)
 }
 
 func registerFileRoutes(c *core.Core) []route {

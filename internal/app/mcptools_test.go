@@ -13,6 +13,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
+	"github.com/charg3d/perekat/internal/ipc"
 	"github.com/charg3d/perekat/internal/llm"
 	"github.com/charg3d/perekat/internal/mcp"
 )
@@ -48,22 +49,28 @@ func (f *fakeDaemon) Notify(context.Context, string, string, string) error {
 	return nil
 }
 func (f *fakeDaemon) Open(context.Context, string, string) error { return nil }
-func (f *fakeDaemon) Screen(context.Context, string, int64) ([]byte, error) {
+func (f *fakeDaemon) Screen(context.Context, string, int, int64) ([]byte, error) {
 	return f.screen, nil
 }
 func (f *fakeDaemon) Commands(context.Context, string) ([]mcp.Command, error) { return nil, nil }
 func (f *fakeDaemon) Run(context.Context, string, string) error               { return nil }
-func (f *fakeDaemon) ComputeRecipes(context.Context) ([]compute.Info, error)  { return nil, nil }
-func (f *fakeDaemon) ComputeSubmit(context.Context, compute.SubmitRequest) (compute.Task, error) {
+func (f *fakeDaemon) ComputeRecipes(context.Context, string) ([]compute.Info, error) {
+	return nil, nil
+}
+func (f *fakeDaemon) ComputeSubmit(context.Context, string, compute.SubmitRequest) (compute.Task, error) {
 	return compute.Task{}, nil
 }
-func (f *fakeDaemon) ComputeStatus(context.Context, string) (compute.Task, error) {
+func (f *fakeDaemon) ComputeStatus(context.Context, string, string) (compute.Task, error) {
 	return compute.Task{}, nil
 }
-func (f *fakeDaemon) ComputeLogs(context.Context, string, int64, int) ([]byte, bool, error) {
+func (f *fakeDaemon) ComputeLogs(context.Context, string, string, int64, int) ([]byte, bool, error) {
 	return nil, false, nil
 }
-func (f *fakeDaemon) ComputeCancel(context.Context, string) error { return nil }
+func (f *fakeDaemon) ComputeCancel(context.Context, string, string) error { return nil }
+func (f *fakeDaemon) Gesture(context.Context, ipc.DeviceGesture) error    { return nil }
+func (f *fakeDaemon) UITree(context.Context, string) (ipc.UITreeAnswer, error) {
+	return ipc.UITreeAnswer{}, nil
+}
 func (f *fakeDaemon) Authorize(_ context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
 	f.lastRequest = req
 	return agentpolicy.Result{Decision: f.decision}, nil

@@ -1,4 +1,5 @@
 DELETE /clipboard
+GET /adb/devices
 GET /agent/approvals
 GET /agent/approvals/{id}
 GET /agent/audit
@@ -12,6 +13,7 @@ GET /compute/recipes
 GET /compute/tasks
 GET /compute/tasks/{id}
 GET /compute/tasks/{id}/logs
+GET /device/ui_tree
 GET /devices
 GET /events
 GET /fs/raw
@@ -34,6 +36,7 @@ POST /clipboard/pin
 POST /clipboard/use
 POST /compute/submit
 POST /compute/tasks/{id}/cancel
+POST /device/gesture
 POST /fs
 POST /fs/open
 POST /fs/paste

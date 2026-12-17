@@ -11,6 +11,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
+	"github.com/charg3d/perekat/internal/ipc"
 )
 
 // addTools registers every tool of the server.
@@ -31,11 +32,13 @@ func (s *Server) addTools() {
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_clipboard_set", Description: "Put text on this device's clipboard.", Annotations: writeTool(true)}, s.clipboardSet)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_notify_send", Description: "Show a notification here, or on a device.", Annotations: writeTool(false)}, s.notifySend)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_ui_open", Description: "Open a file or folder on a device in its viewer.", Annotations: writeTool(false)}, s.uiOpen)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_screen_capture", Description: "Capture this device's screen as a bounded PNG.", Annotations: writeTool(false)}, s.screenCapture)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_screen_capture", Description: "Capture the screen of this device, another Perekat device or an adb device as a bounded PNG.", Annotations: writeTool(false)}, s.screenCapture)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_device_ui_tree", Description: "Read the accessibility tree of a device's screen.", Annotations: ro}, s.deviceUITree)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_device_gesture", Description: "Tap, swipe, press a key or type on a device; the device asks its owner first.", Annotations: writeTool(true)}, s.deviceGesture)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_command_list", Description: "List the commands a device offers.", Annotations: ro}, s.commandList)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_command_run", Description: "Run one of the commands a device offers.", Annotations: writeTool(true)}, s.commandRun)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_recipes", Description: "List the compute recipes this device accepts.", Annotations: ro}, s.computeRecipes)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_submit", Description: "Start a compute recipe on this device.", Annotations: writeTool(false)}, s.computeSubmit)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_recipes", Description: "List the compute recipes a device accepts.", Annotations: ro}, s.computeRecipes)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_submit", Description: "Start a compute recipe on a device.", Annotations: writeTool(false)}, s.computeSubmit)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_status", Description: "Show the state of a compute task.", Annotations: ro}, s.computeStatus)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_logs", Description: "Read the output of a compute task from an offset.", Annotations: ro}, s.computeLogs)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_cancel", Description: "Stop a compute task.", Annotations: writeTool(true)}, s.computeCancel)
@@ -385,8 +388,8 @@ func (s *Server) uiOpen(ctx context.Context, _ *sdk.CallToolRequest, in openIn) 
 }
 
 type captureIn struct {
-	Device    string `json:"device,omitempty" jsonschema:"the device to capture; only this device is supported"`
-	MaxWidth  int    `json:"maxWidth,omitempty" jsonschema:"the widest image returned; default 1920"`
+	Device    string `json:"device,omitempty" jsonschema:"the device to capture: empty or self for this device, a Perekat device id or name, or adb:<serial>"`
+	MaxWidth  int    `json:"maxWidth,omitempty" jsonschema:"the widest image returned; default 1600"`
 	MaxHeight int    `json:"maxHeight,omitempty" jsonschema:"the tallest image returned; default 1080"`
 }
 
@@ -402,7 +405,7 @@ func (s *Server) screenCapture(ctx context.Context, _ *sdk.CallToolRequest, in c
 	if err := s.authorize(ctx, "screen_capture", agentpolicy.ActionExecute, in.Device, ""); err != nil {
 		return nil, captureOut{}, err
 	}
-	raw, err := s.daemon.Screen(ctx, in.Device, 16<<20)
+	raw, err := s.daemon.Screen(ctx, in.Device, clamp(in.MaxWidth, defaultCaptureWidth, defaultCaptureWidth), 16<<20)
 	if err != nil {
 		return nil, captureOut{}, err
 	}
@@ -454,11 +457,15 @@ func (s *Server) commandRun(ctx context.Context, _ *sdk.CallToolRequest, in runI
 
 // --- compute ---------------------------------------------------------------
 
-func (s *Server) computeRecipes(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, []compute.Info, error) {
-	if err := s.authorize(ctx, "compute_recipes", agentpolicy.ActionRead, "", ""); err != nil {
+type recipesIn struct {
+	Device string `json:"device,omitempty" jsonschema:"the device to ask; empty means this device"`
+}
+
+func (s *Server) computeRecipes(ctx context.Context, _ *sdk.CallToolRequest, in recipesIn) (*sdk.CallToolResult, []compute.Info, error) {
+	if err := s.authorize(ctx, "compute_recipes", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, nil, err
 	}
-	recipes, err := s.daemon.ComputeRecipes(ctx)
+	recipes, err := s.daemon.ComputeRecipes(ctx, s.policyDevice(ctx, in.Device))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -469,15 +476,16 @@ func (s *Server) computeRecipes(ctx context.Context, _ *sdk.CallToolRequest, _ n
 }
 
 type submitIn struct {
+	Device string            `json:"device,omitempty" jsonschema:"the device to run on; empty means this device"`
 	Recipe string            `json:"recipe" jsonschema:"the recipe name from perekat_compute_recipes"`
 	Args   map[string]string `json:"args,omitempty" jsonschema:"the recipe inputs"`
 }
 
 func (s *Server) computeSubmit(ctx context.Context, _ *sdk.CallToolRequest, in submitIn) (*sdk.CallToolResult, compute.Task, error) {
-	if err := s.authorize(ctx, "compute_submit", agentpolicy.ActionExecute, "", ""); err != nil {
+	if err := s.authorize(ctx, "compute_submit", agentpolicy.ActionExecute, in.Device, ""); err != nil {
 		return nil, compute.Task{}, err
 	}
-	task, err := s.daemon.ComputeSubmit(ctx, compute.SubmitRequest{Recipe: in.Recipe, Args: in.Args})
+	task, err := s.daemon.ComputeSubmit(ctx, s.policyDevice(ctx, in.Device), compute.SubmitRequest{Recipe: in.Recipe, Args: in.Args})
 	if err != nil {
 		return nil, compute.Task{}, err
 	}
@@ -485,14 +493,15 @@ func (s *Server) computeSubmit(ctx context.Context, _ *sdk.CallToolRequest, in s
 }
 
 type taskIn struct {
-	ID string `json:"id" jsonschema:"the compute task id"`
+	Device string `json:"device,omitempty" jsonschema:"the device that runs the task; empty means this device"`
+	ID     string `json:"id" jsonschema:"the compute task id"`
 }
 
 func (s *Server) computeStatus(ctx context.Context, _ *sdk.CallToolRequest, in taskIn) (*sdk.CallToolResult, compute.Task, error) {
-	if err := s.authorize(ctx, "compute_status", agentpolicy.ActionRead, "", ""); err != nil {
+	if err := s.authorize(ctx, "compute_status", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, compute.Task{}, err
 	}
-	task, err := s.daemon.ComputeStatus(ctx, in.ID)
+	task, err := s.daemon.ComputeStatus(ctx, s.policyDevice(ctx, in.Device), in.ID)
 	if err != nil {
 		return nil, compute.Task{}, err
 	}
@@ -500,6 +509,7 @@ func (s *Server) computeStatus(ctx context.Context, _ *sdk.CallToolRequest, in t
 }
 
 type logsIn struct {
+	Device   string `json:"device,omitempty" jsonschema:"the device that runs the task; empty means this device"`
 	ID       string `json:"id" jsonschema:"the compute task id"`
 	Offset   int64  `json:"offset,omitempty" jsonschema:"how many bytes to skip; default 0"`
 	MaxBytes int    `json:"maxBytes,omitempty" jsonschema:"how many bytes to return; default 64 KiB, at most 1 MiB"`
@@ -517,10 +527,10 @@ func (s *Server) computeLogs(ctx context.Context, _ *sdk.CallToolRequest, in log
 	if in.Offset < 0 {
 		in.Offset = 0
 	}
-	if err := s.authorize(ctx, "compute_logs", agentpolicy.ActionRead, "", ""); err != nil {
+	if err := s.authorize(ctx, "compute_logs", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, logsOut{}, err
 	}
-	data, more, err := s.daemon.ComputeLogs(ctx, in.ID, in.Offset, clamp(in.MaxBytes, defaultLogBytes, maxLogBytes))
+	data, more, err := s.daemon.ComputeLogs(ctx, s.policyDevice(ctx, in.Device), in.ID, in.Offset, clamp(in.MaxBytes, defaultLogBytes, maxLogBytes))
 	if err != nil {
 		return nil, logsOut{}, err
 	}
@@ -528,10 +538,66 @@ func (s *Server) computeLogs(ctx context.Context, _ *sdk.CallToolRequest, in log
 }
 
 func (s *Server) computeCancel(ctx context.Context, _ *sdk.CallToolRequest, in taskIn) (*sdk.CallToolResult, noInput, error) {
-	if err := s.authorize(ctx, "compute_cancel", agentpolicy.ActionExecute, "", ""); err != nil {
+	if err := s.authorize(ctx, "compute_cancel", agentpolicy.ActionExecute, in.Device, ""); err != nil {
 		return nil, noInput{}, err
 	}
-	if err := s.daemon.ComputeCancel(ctx, in.ID); err != nil {
+	if err := s.daemon.ComputeCancel(ctx, s.policyDevice(ctx, in.Device), in.ID); err != nil {
+		return nil, noInput{}, err
+	}
+	return nil, noInput{}, nil
+}
+
+// --- device screen and hands -----------------------------------------------
+
+type uiTreeIn struct {
+	Device string `json:"device" jsonschema:"the device id or name, or adb:<serial>"`
+}
+
+type uiTreeOut struct {
+	Device string `json:"device"`
+	Format string `json:"format" jsonschema:"xml for an adb device, json for a Perekat peer"`
+	Tree   string `json:"tree" jsonschema:"the accessibility tree"`
+}
+
+// deviceUITree reads the accessibility tree of another device. The device
+// that owns the screen decides whether the agent may read it: this process
+// asks no local approval for a remote read, so the person in front of the
+// device is the one who is asked.
+func (s *Server) deviceUITree(ctx context.Context, _ *sdk.CallToolRequest, in uiTreeIn) (*sdk.CallToolResult, uiTreeOut, error) {
+	if in.Device == "" || in.Device == "self" {
+		return nil, uiTreeOut{}, fmt.Errorf("name the device whose UI tree to read")
+	}
+	ans, err := s.daemon.UITree(ctx, in.Device)
+	if err != nil {
+		return nil, uiTreeOut{}, err
+	}
+	return nil, uiTreeOut{Device: ans.Device, Format: ans.Format, Tree: string(ans.Tree)}, nil
+}
+
+type gestureIn struct {
+	Device     string `json:"device" jsonschema:"the device id or name, or adb:<serial>"`
+	Op         string `json:"op" jsonschema:"tap, swipe, key, back or text"`
+	X          int    `json:"x,omitempty" jsonschema:"tap x, or swipe start x"`
+	Y          int    `json:"y,omitempty" jsonschema:"tap y, or swipe start y"`
+	X2         int    `json:"x2,omitempty" jsonschema:"swipe end x"`
+	Y2         int    `json:"y2,omitempty" jsonschema:"swipe end y"`
+	DurationMs int    `json:"durationMs,omitempty" jsonschema:"swipe duration in milliseconds; default 300"`
+	Key        string `json:"key,omitempty" jsonschema:"the key for op=key: back, home, enter, tab, escape or a direction"`
+	Text       string `json:"text,omitempty" jsonschema:"the text for op=text"`
+}
+
+// deviceGesture controls another device's screen. The approval is asked by the
+// device that carries the gesture out (its own broker, or this daemon for an
+// adb device), never twice for one request.
+func (s *Server) deviceGesture(ctx context.Context, _ *sdk.CallToolRequest, in gestureIn) (*sdk.CallToolResult, noInput, error) {
+	if in.Device == "" || in.Device == "self" {
+		return nil, noInput{}, fmt.Errorf("name the device to control")
+	}
+	if err := s.daemon.Gesture(ctx, ipc.DeviceGesture{
+		Device: in.Device, Op: in.Op,
+		X: in.X, Y: in.Y, X2: in.X2, Y2: in.Y2,
+		DurationMs: in.DurationMs, Key: in.Key, Text: in.Text,
+	}); err != nil {
 		return nil, noInput{}, err
 	}
 	return nil, noInput{}, nil

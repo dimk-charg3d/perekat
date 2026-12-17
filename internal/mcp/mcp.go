@@ -16,6 +16,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
+	"github.com/charg3d/perekat/internal/ipc"
 	"github.com/charg3d/perekat/internal/version"
 )
 
@@ -31,7 +32,7 @@ const (
 	maxClipsLimit        = 100
 	defaultLogBytes      = 64 << 10
 	maxLogBytes          = 1 << 20
-	defaultCaptureWidth  = 1920
+	defaultCaptureWidth  = 1600
 	defaultCaptureHeight = 1080
 	maxCaptureBytes      = 4 << 20
 )
@@ -98,14 +99,16 @@ type Daemon interface {
 	SetClip(ctx context.Context, text string) error
 	Notify(ctx context.Context, device, title, body string) error
 	Open(ctx context.Context, device, path string) error
-	Screen(ctx context.Context, device string, maxBytes int64) ([]byte, error)
+	Screen(ctx context.Context, device string, maxWidth int, maxBytes int64) ([]byte, error)
 	Commands(ctx context.Context, device string) ([]Command, error)
 	Run(ctx context.Context, device, command string) error
-	ComputeRecipes(ctx context.Context) ([]compute.Info, error)
-	ComputeSubmit(ctx context.Context, req compute.SubmitRequest) (compute.Task, error)
-	ComputeStatus(ctx context.Context, id string) (compute.Task, error)
-	ComputeLogs(ctx context.Context, id string, offset int64, limit int) ([]byte, bool, error)
-	ComputeCancel(ctx context.Context, id string) error
+	ComputeRecipes(ctx context.Context, device string) ([]compute.Info, error)
+	ComputeSubmit(ctx context.Context, device string, req compute.SubmitRequest) (compute.Task, error)
+	ComputeStatus(ctx context.Context, device, id string) (compute.Task, error)
+	ComputeLogs(ctx context.Context, device, id string, offset int64, limit int) ([]byte, bool, error)
+	ComputeCancel(ctx context.Context, device, id string) error
+	Gesture(ctx context.Context, g ipc.DeviceGesture) error
+	UITree(ctx context.Context, device string) (ipc.UITreeAnswer, error)
 	Authorize(ctx context.Context, req agentpolicy.Request) (agentpolicy.Result, error)
 }
 
@@ -156,6 +159,11 @@ func (s *Server) authorize(ctx context.Context, tool string, action agentpolicy.
 // broker denies it.
 func (s *Server) policyDevice(ctx context.Context, device string) string {
 	if device == "" || device == "self" {
+		return ""
+	}
+	// An adb device is a tablet wired to this machine: the policy check is
+	// local, and the serial is not a paired Perekat device.
+	if strings.HasPrefix(device, "adb:") {
 		return ""
 	}
 	devices, err := s.daemon.Devices(ctx)
