@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/clipboard"
 	"github.com/charg3d/perekat/internal/desktop"
+	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/phonehost"
@@ -172,11 +172,7 @@ func (c *Core) greetClipboard(l *link.Link) {
 // ones, and they take no arguments.
 
 // Command is one entry of a device's command list.
-type Command struct {
-	Key     string `json:"key"`
-	Name    string `json:"name"`
-	Command string `json:"command"`
-}
+type Command = feature.Command
 
 // CommandsPath returns the file that defines this device's commands: a JSON
 // object mapping a short name to a shell command line.
@@ -211,59 +207,6 @@ func (c *Core) sendCommandList(l *link.Link) {
 	send(l, protocol.TypeRunCommand, map[string]any{"commandList": string(encoded), "canAddCommand": false})
 }
 
-func (c *Core) handleRunRequest(l *link.Link, p protocol.Packet) {
-	var body struct {
-		RequestCommandList bool   `json:"requestCommandList"`
-		Key                string `json:"key"`
-	}
-	if err := json.Unmarshal(p.Body, &body); err != nil {
-		return
-	}
-	if body.RequestCommandList {
-		c.sendCommandList(l)
-	}
-	if body.Key == "" {
-		return
-	}
-	command, ok := c.localCommands()[body.Key]
-	if !ok {
-		c.log.Warn("asked to run an unknown command", "device", l.Peer.DeviceName, "command", body.Key)
-		return
-	}
-	c.log.Info("running command", "device", l.Peer.DeviceName, "command", body.Key)
-	cmd := desktop.Shell(command)
-	if err := cmd.Start(); err != nil {
-		c.log.Warn("command failed to start", "command", body.Key, "err", err)
-		return
-	}
-	go cmd.Wait()
-}
-
-func (c *Core) handleCommandList(l *link.Link, p protocol.Packet) {
-	var body struct {
-		CommandList string `json:"commandList"`
-	}
-	if err := json.Unmarshal(p.Body, &body); err != nil || body.CommandList == "" {
-		return
-	}
-	var list map[string]commandEntry
-	if err := json.Unmarshal([]byte(body.CommandList), &list); err != nil {
-		return
-	}
-	list = clipCommands(list)
-	commands := make([]Command, 0, len(list))
-	for key, entry := range list {
-		commands = append(commands, Command{Key: key, Name: entry.Name, Command: entry.Command})
-	}
-	sort.Slice(commands, func(i, j int) bool { return commands[i].Name < commands[j].Name })
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if d := c.devices[l.Peer.DeviceID]; d != nil && d.link == l {
-		d.commands = commands
-	}
-}
-
 // Run triggers one of the commands a device offers, chosen by key or name.
 func (c *Core) Run(query, command string) error {
 	l, err := c.pairedLink(query)
@@ -282,18 +225,6 @@ func (c *Core) Run(query, command string) error {
 }
 
 // Ping, ring and battery.
-
-func (c *Core) handlePing(l *link.Link, p protocol.Packet) {
-	var body struct {
-		Message string `json:"message"`
-	}
-	json.Unmarshal(p.Body, &body)
-	if body.Message == "" {
-		body.Message = "Пинг!"
-	}
-	c.log.Info("ping", "device", l.Peer.DeviceName)
-	desktop.Notify(l.Peer.DeviceName, body.Message)
-}
 
 // Ping shows a notification on the device.
 func (c *Core) Ping(query string) error {
@@ -317,50 +248,7 @@ func (c *Core) Ring(query string) error {
 }
 
 // Battery is the charge a device reports.
-type Battery struct {
-	Charge   int  `json:"currentCharge"`
-	Charging bool `json:"isCharging"`
-}
-
-func (c *Core) handleBattery(l *link.Link, p protocol.Packet) {
-	var b Battery
-	if err := json.Unmarshal(p.Body, &b); err != nil || b.Charge < 0 {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if d := c.devices[l.Peer.DeviceID]; d != nil && d.link == l {
-		d.battery = &b
-	}
-}
-
-func (c *Core) sendBattery(l *link.Link) {
-	charge, charging, ok := desktop.Battery()
-	if ok && accepts(l.Peer, protocol.TypeBattery) {
-		send(l, protocol.TypeBattery, Battery{Charge: charge, Charging: charging})
-	}
-}
-
-// RunBattery reports this machine's battery to paired devices as it changes.
-func (c *Core) RunBattery(ctx context.Context) {
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
-	var last Battery
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		charge, charging, ok := desktop.Battery()
-		if now := (Battery{charge, charging}); ok && now != last {
-			last = now
-			for _, l := range c.pairedLinks() {
-				c.sendBattery(l)
-			}
-		}
-	}
-}
+type Battery = feature.Battery
 
 // SendInput replays mouse and keyboard actions on a device: what a phone
 // used as a remote control sends.
@@ -423,18 +311,7 @@ const (
 	notifyTextMax  = 4096
 	notifyAppMax   = 128
 	notifyKeyMax   = 128
-
-	commandListMaxEntries = 256
-	commandKeyMax         = 128
-	commandNameMax        = 256
-	commandLineMax        = 4096
 )
-
-// commandEntry is one command a device offers.
-type commandEntry struct {
-	Name    string
-	Command string
-}
 
 // clipText cuts s to at most max bytes without splitting a character.
 func clipText(s string, max int) string {
@@ -454,21 +331,6 @@ func clipNotification(n Notification) Notification {
 	n.App = clipText(n.App, notifyAppMax)
 	n.Key = clipText(n.Key, notifyKeyMax)
 	return n
-}
-
-// clipCommands bounds a command list a device sent.
-func clipCommands(list map[string]commandEntry) map[string]commandEntry {
-	out := make(map[string]commandEntry, min(len(list), commandListMaxEntries))
-	for key, entry := range list {
-		if len(out) == commandListMaxEntries {
-			break
-		}
-		out[clipText(key, commandKeyMax)] = commandEntry{
-			Name:    clipText(entry.Name, commandNameMax),
-			Command: clipText(entry.Command, commandLineMax),
-		}
-	}
-	return out
 }
 
 type notifications struct {

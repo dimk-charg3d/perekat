@@ -1,7 +1,6 @@
 package core
 
 import (
-	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
 )
@@ -29,15 +28,7 @@ func (c *Core) packetRoutes() map[string]packetHandler {
 		protocol.TypeClipboard:        c.handleClipboard,
 		protocol.TypeClipboardConnect: c.handleClipboard,
 		protocol.TypeShare:            c.handleShare,
-		protocol.TypeRunRequest:       c.handleRunRequest,
-		protocol.TypeRunCommand:       c.handleCommandList,
-		protocol.TypePing:             c.handlePing,
-		protocol.TypeRing: func(l *link.Link, _ protocol.Packet) {
-			c.log.Info("asked to ring", "device", l.Peer.DeviceName)
-			go desktop.Ring()
-		},
-		protocol.TypeBattery:   c.handleBattery,
-		protocol.TypeFSRequest: c.handleFSRequest,
+		protocol.TypeFSRequest:        c.handleFSRequest,
 		protocol.TypeFSResponse: func(_ *link.Link, p protocol.Packet) {
 			c.handleFSResponse(p)
 		},
@@ -47,10 +38,6 @@ func (c *Core) packetRoutes() map[string]packetHandler {
 		protocol.TypeKVM:          c.handleKVM,
 		protocol.TypeMain:         c.handleMain,
 		protocol.TypeAddrs:        c.handleAddrs,
-		protocol.TypeLock: func(l *link.Link, _ protocol.Packet) {
-			c.log.Info("asked to lock", "device", l.Peer.DeviceName)
-			go desktop.Lock()
-		},
 		protocol.TypeNotifyReply: func(_ *link.Link, p protocol.Packet) {
 			c.handleNotifyReply(p)
 		},

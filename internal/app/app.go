@@ -13,12 +13,17 @@ import (
 	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/discovery"
+	"github.com/charg3d/perekat/internal/feature"
+	"github.com/charg3d/perekat/internal/features/battery"
+	"github.com/charg3d/perekat/internal/features/ping"
+	"github.com/charg3d/perekat/internal/features/runcommand"
 	"github.com/charg3d/perekat/internal/identity"
 	"github.com/charg3d/perekat/internal/input"
 	"github.com/charg3d/perekat/internal/ipc"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/netfs"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/settings"
 	"github.com/charg3d/perekat/internal/trust"
 )
 
@@ -103,6 +108,20 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	}
 	log.Info("starting", "id", self.ID, "name", self.Name, "port", port)
 
+	moduleSettings, err := settings.Open(filepath.Join(dir, "modules.json"))
+	if err != nil {
+		return fail(err)
+	}
+	modules := feature.NewRegistry()
+	modules.Register(battery.New())
+	modules.Register(ping.New())
+	modules.Register(runcommand.New())
+	host := &moduleHost{log: log, core: c, settings: moduleSettings, dir: dir, trust: store}
+	if err := modules.InitAll(host); err != nil {
+		return fail(err)
+	}
+	c.UseModules(modules)
+
 	broker, err := agentpolicy.Open(dir, c.Events(), func(id string) bool {
 		_, ok := store.Get(id)
 		return ok
@@ -149,12 +168,18 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	go c.RunInputShare(ctx.Done())
 	go c.RunMenus(ctx.Done())
 	go c.RunMirror(ctx.Done())
-	go c.RunBattery(ctx)
 	go c.RunRelay(ctx)
 
 	services := []func() error{
 		func() error { return c.Serve(ctx, ln) },
 		func() error { return ipc.Serve(ctx, c, opts...) },
+		func() error {
+			if err := modules.StartAll(ctx); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return modules.StopAll(context.Background())
+		},
 	}
 	// PEREKAT_NO_LAN turns local discovery off, leaving only the relay
 	// server. It exists to exercise the relay on a single network.

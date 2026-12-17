@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"os/exec"
 
 	"github.com/charg3d/perekat/internal/event"
+	"github.com/charg3d/perekat/internal/task"
 )
 
 // Version is a module or capability version. Compatibility is negotiated with
@@ -40,6 +42,20 @@ type Lifecycle interface {
 	Stop(context.Context) error
 }
 
+// LinkHandle is the minimal link a packet handler may answer on. It keeps the
+// module contract free of the concrete transport.
+type LinkHandle interface {
+	Send(packetType string, body any) error
+	DeviceID() string
+	IsRelay() bool
+}
+
+// PayloadTransferInfo describes the side connection that carries a file.
+type PayloadTransferInfo struct {
+	Port int
+	Size int64
+}
+
 // Packet is the transport-neutral view of an incoming protocol packet.
 type Packet struct {
 	Type        string
@@ -47,6 +63,12 @@ type Packet struct {
 	Body        json.RawMessage
 	PayloadSize int64
 	Port        int
+	// Peer is the identity and negotiated features of the sender.
+	Peer Peer
+	// Link answers on the same connection the packet arrived on.
+	Link LinkHandle
+	// Payload is set for packets that announce a side file connection.
+	Payload *PayloadTransferInfo
 }
 
 // PacketHandler consumes the packet types it declares.
@@ -98,21 +120,43 @@ type UIProvider interface {
 	UIManifest() UIModule
 }
 
-// DeviceInfo is the read-only device metadata visible to modules.
+// DeviceInfo is the device metadata visible to modules.
 type DeviceInfo struct {
 	ID       string
 	Name     string
 	Type     string
 	Paired   bool
 	Platform string
+	// Battery is the charge the device last reported.
+	Battery *Battery
+	// Commands are the commands the device offers to run.
+	Commands []Command
 }
 
-// DeviceView is a narrow read-only device interface so modules do not need to
-// import internal/core.
+// Battery is the charge a device reports.
+type Battery struct {
+	Charge   int  `json:"currentCharge"`
+	Charging bool `json:"isCharging"`
+}
+
+// Command is one entry of a device's command list.
+type Command struct {
+	Key     string `json:"key"`
+	Name    string `json:"name"`
+	Command string `json:"command"`
+}
+
+// DeviceView is a narrow device interface so modules do not need to import
+// internal/core.
+//
+// Update applies fn to the current info of one device under a single lock and
+// reports whether the device exists. Paired is owned by the trust store and is
+// ignored on write; Name, Type, Platform, Battery and Commands may change.
 type DeviceView interface {
 	List() []DeviceInfo
 	Get(id string) (DeviceInfo, bool)
 	Paired(id string) bool
+	Update(id string, fn func(*DeviceInfo)) bool
 }
 
 // Store is the settings surface available to modules. *settings.Store
@@ -124,26 +168,59 @@ type Store interface {
 	Snapshot(ns string) map[string]any
 }
 
-// TaskManager and StreamManager are placeholders for *task.Manager and
-// *stream.Manager. They stay empty until those packages define their API; any
-// concrete manager satisfies them.
-//
-// TODO(Task 6): narrow these to *task.Manager and *stream.Manager once
-// internal/task and internal/stream land.
-type TaskManager interface{}
-type StreamManager interface{}
+// Clipboard is the local clipboard as modules see it.
+type Clipboard interface {
+	// Set text puts text in the local clipboard.
+	Set(text string) error
+	// SetImage puts a PNG picture in the local clipboard.
+	SetImage(png []byte) error
+	// Watch calls onChange for every local copy until ctx is cancelled. It
+	// returns an error when the platform has no clipboard to watch.
+	Watch(ctx context.Context, onChange func(text string)) error
+	// OnImage, if set, receives copied pictures as PNG.
+	SetImageHook(hook func(png []byte))
+}
+
+// SendTarget is one device a menu can send to.
+type SendTarget struct {
+	ID   string
+	Name string
+}
+
+// Desktop performs the local actions a feature asks for.
+type Desktop interface {
+	Notify(title, body string)
+	// NotifyAction shows a notification with a button and reports whether
+	// the button was pressed.
+	NotifyAction(title, body, button string) bool
+	Open(target string) error
+	Ring()
+	Lock() error
+	Battery() (charge int, charging, ok bool)
+	PauseMedia() []string
+	ResumeMedia(paused []string)
+	DownloadsDir() string
+	// Shell builds the command that runs a shell command line.
+	Shell(command string) *exec.Cmd
+}
+
+// TrustView is the pairing state of the devices.
+type TrustView interface {
+	Paired(id string) bool
+}
 
 // Host is what the platform provides to a module.
 type Host interface {
 	Log() *slog.Logger
 	Events() *event.Bus
 	Settings() Store
-	Router() Router
 	Devices() DeviceView
 	Send(deviceID, packetType string, body any) error
-	Tasks() TaskManager
-	Streams() StreamManager
+	Tasks() *task.Registry
 	DataDir() string
+	Clipboard() Clipboard
+	Desktop() Desktop
+	Trust() TrustView
 }
 
 // Capability declares a feature version and the minimum peer version needed

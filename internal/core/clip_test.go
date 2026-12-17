@@ -1,7 +1,6 @@
 package core
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -23,24 +22,5 @@ func TestClipNotification(t *testing.T) {
 	short := Notification{Title: "a", Text: "b", App: "c", Key: "d"}
 	if clipNotification(short) != short {
 		t.Fatal("a short notification was changed")
-	}
-}
-
-func TestClipCommands(t *testing.T) {
-	list := map[string]commandEntry{}
-	for i := 0; i < commandListMaxEntries+10; i++ {
-		list[fmt.Sprintf("key-%d", i)] = commandEntry{Name: "name", Command: "command"}
-	}
-	big := strings.Repeat("x", 1<<20)
-	list["huge"] = commandEntry{Name: big, Command: big}
-
-	got := clipCommands(list)
-	if len(got) > commandListMaxEntries {
-		t.Fatalf("kept %d entries, want at most %d", len(got), commandListMaxEntries)
-	}
-	for _, e := range got {
-		if len(e.Name) > commandNameMax || len(e.Command) > commandLineMax {
-			t.Fatalf("entry was not clipped: %d %d", len(e.Name), len(e.Command))
-		}
 	}
 }

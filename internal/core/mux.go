@@ -83,6 +83,11 @@ func (c *Core) startMux(l *link.Link) (*stream.Mux, chan protocol.Packet) {
 		go m.Close()
 		return nil, nil
 	}
+	if err := c.registerFSStream(l, m); err != nil {
+		c.log.Debug("file service not registered", "device", l.Peer.DeviceName, "err", err)
+		go m.Close()
+		return nil, nil
+	}
 	d.mux = m
 	return m, in
 }
@@ -90,7 +95,8 @@ func (c *Core) startMux(l *link.Link) (*stream.Mux, chan protocol.Packet) {
 // authorizeStream is the default allowlist of stream services. Compute and MCP
 // services are added by their modules later; nothing else is reachable.
 func (c *Core) authorizeStream(peer protocol.Identity, service string) error {
-	if service == taskService {
+	switch service {
+	case taskService, fsService:
 		return nil
 	}
 	return fmt.Errorf("stream service %q is not allowed", service)

@@ -1,14 +1,17 @@
 package core
 
 import (
+	"context"
 	"crypto/x509"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/identity"
 	"github.com/charg3d/perekat/internal/link"
 	"github.com/charg3d/perekat/internal/protocol"
@@ -323,30 +326,84 @@ func TestPeerUpdates(t *testing.T) {
 		t.Fatalf("shares = %+v, office = %v", d.shares, d.office)
 	}
 
-	battery, _ := protocol.New(protocol.TypeBattery, Battery{Charge: 55, Charging: true})
-	c.handleBattery(l, battery)
-	if d.battery == nil || d.battery.Charge != 55 || !d.battery.Charging {
-		t.Fatalf("battery = %+v", d.battery)
-	}
-	// A negative charge is not a real battery.
-	bad, _ := protocol.New(protocol.TypeBattery, Battery{Charge: -1})
-	c.handleBattery(l, bad)
-	if d.battery.Charge != 55 {
-		t.Fatalf("battery changed by a bad packet: %+v", d.battery)
-	}
-
-	list, _ := json.Marshal(map[string]map[string]string{
-		"lock": {"name": "Lock", "command": "loginctl lock-session"},
-	})
-	commands, _ := protocol.New(protocol.TypeRunCommand, map[string]any{"commandList": string(list)})
-	c.handleCommandList(l, commands)
-	if len(d.commands) != 1 || d.commands[0].Key != "lock" || d.commands[0].Name != "Lock" {
-		t.Fatalf("commands = %+v", d.commands)
-	}
-
 	hello, _ := protocol.New(protocol.TypeKVM, kvmPacket{Op: "hello", Pointer: true})
 	c.handleKVM(l, hello)
 	if !d.pointer {
 		t.Fatal("the peer's pointer capability was not recorded")
+	}
+}
+
+// recordingModule is a feature module that keeps the packets it handled.
+type recordingModule struct {
+	mu      sync.Mutex
+	packets []string
+}
+
+func (m *recordingModule) Name() string                { return "recording" }
+func (m *recordingModule) Version() feature.Version    { return feature.Version{Major: 1} }
+func (m *recordingModule) Init(feature.Host) error     { return nil }
+func (m *recordingModule) Start(context.Context) error { return nil }
+func (m *recordingModule) Stop(context.Context) error  { return nil }
+func (m *recordingModule) PacketTypes() []string       { return []string{protocol.TypePing} }
+func (m *recordingModule) HandlePacket(_ context.Context, p feature.Packet) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.packets = append(m.packets, p.Type)
+	return nil
+}
+
+func (m *recordingModule) handled() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.packets...)
+}
+
+// A registered module takes its packet types before the core routing table.
+func TestModulesHandlePackets(t *testing.T) {
+	c := newTestCore(t)
+	m := &recordingModule{}
+	reg := feature.NewRegistry()
+	reg.Register(m)
+	c.UseModules(reg)
+
+	theirs, _ := startPairedReadLoop(t, c)
+	ping, _ := protocol.New(protocol.TypePing, map[string]string{"message": "hi"})
+	if err := theirs.Send(ping); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(m.handled()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := m.handled(); len(got) != 1 || got[0] != protocol.TypePing {
+		t.Fatalf("module handled %v", got)
+	}
+}
+
+// The module device view reads and writes the same state as the core.
+func TestFeatureDeviceViewUpdates(t *testing.T) {
+	c := newTestCore(t)
+	clearFakeLinks(t, c)
+	l := testLink(t, c, "peer-1", "Peer", "desktop")
+	c.devices["peer-1"] = &device{identity: l.Peer, link: l}
+
+	view := c.FeatureDevices()
+	if !view.Update("peer-1", func(d *feature.DeviceInfo) {
+		d.Battery = &feature.Battery{Charge: 42, Charging: true}
+	}) {
+		t.Fatal("Update of a known device returned false")
+	}
+	d, _ := view.Get("peer-1")
+	if d.Battery == nil || d.Battery.Charge != 42 {
+		t.Fatalf("view battery = %+v", d.Battery)
+	}
+	c.mu.Lock()
+	stored := c.devices["peer-1"].battery
+	c.mu.Unlock()
+	if stored == nil || stored.Charge != 42 {
+		t.Fatalf("core battery = %+v", stored)
+	}
+	if view.Update("missing", func(*feature.DeviceInfo) {}) {
+		t.Fatal("Update of an unknown device returned true")
 	}
 }

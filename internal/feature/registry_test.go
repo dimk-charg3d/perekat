@@ -352,3 +352,69 @@ func TestVersionAtLeast(t *testing.T) {
 		}
 	}
 }
+
+type connectorModule struct {
+	baseModule
+	connected    *[]string
+	disconnected *[]string
+}
+
+func (m connectorModule) Connected(_ context.Context, p Peer) error {
+	*m.connected = append(*m.connected, p.ID)
+	return nil
+}
+
+func (m connectorModule) Disconnected(p Peer) {
+	*m.disconnected = append(*m.disconnected, p.ID)
+}
+
+type recordingModule struct {
+	baseModule
+	types []string
+	fn    func(context.Context, Packet) error
+}
+
+func (m recordingModule) PacketTypes() []string { return m.types }
+func (m recordingModule) HandlePacket(ctx context.Context, p Packet) error {
+	return m.fn(ctx, p)
+}
+
+func TestDispatchReportsHandled(t *testing.T) {
+	var got []string
+	r := NewRegistry()
+	r.Register(recordingModule{
+		baseModule: baseModule{name: "rec", version: Version{1, 0}},
+		types:      []string{"a"},
+		fn: func(_ context.Context, p Packet) error {
+			got = append(got, p.Type)
+			return nil
+		},
+	})
+
+	handled, err := r.Dispatch(context.Background(), Packet{Type: "a"})
+	if !handled || err != nil || len(got) != 1 {
+		t.Fatalf("Dispatch(a) = %v, %v, handled %v", got, err, handled)
+	}
+	handled, err = r.Dispatch(context.Background(), Packet{Type: "other"})
+	if handled || err != nil {
+		t.Fatalf("Dispatch(other) = handled %v, err %v", handled, err)
+	}
+}
+
+func TestConnectedAndDisconnected(t *testing.T) {
+	var connected, disconnected []string
+	r := NewRegistry()
+	r.Register(connectorModule{
+		baseModule:   baseModule{name: "conn", version: Version{1, 0}},
+		connected:    &connected,
+		disconnected: &disconnected,
+	})
+	r.Connected(context.Background(), Peer{ID: "peer-1"})
+	r.Disconnected(Peer{ID: "peer-1"})
+	if len(connected) != 1 || connected[0] != "peer-1" {
+		t.Fatalf("connected = %v", connected)
+	}
+	if len(disconnected) != 1 || disconnected[0] != "peer-1" {
+		t.Fatalf("disconnected = %v", disconnected)
+	}
+}
