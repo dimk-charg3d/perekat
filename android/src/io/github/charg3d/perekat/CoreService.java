@@ -56,6 +56,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Keeps the daemon running. The daemon is the same program as on a computer,
@@ -95,16 +97,10 @@ public class CoreService extends Service {
         manager.createNotificationChannel(new NotificationChannel(
                 CHANNEL_EVENTS, getString(R.string.channel_events), NotificationManager.IMPORTANCE_DEFAULT));
 
-        Notification status = new Notification.Builder(this, CHANNEL_SERVICE)
-                .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-                .setContentTitle(getString(R.string.running))
-                .setContentIntent(openApp())
-                .setOngoing(true)
-                .build();
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(1, status, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            startForeground(1, statusNotification(null), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {
-            startForeground(1, status);
+            startForeground(1, statusNotification(null));
         }
 
         WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -270,6 +266,8 @@ public class CoreService extends Service {
                     "-nets", String.join(",", addresses()));
             builder.environment().put("HOME", Environment.getExternalStorageDirectory().getAbsolutePath());
             builder.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
+            // The daemon decides at start whether it can replay touches.
+            builder.environment().put("PEREKAT_ACCESSIBILITY", PerekatAccessibilityService.isEnabled(this) ? "1" : "0");
             daemon = builder.start();
 
             new Thread(() -> copyToLog(daemon.getErrorStream()), "daemon-log").start();
@@ -286,6 +284,7 @@ public class CoreService extends Service {
             new Thread(this::serveDaemon, "host").start();
             new Thread(this::reportBattery, "battery").start();
             new Thread(this::publishDevices, "shortcuts").start();
+            new Thread(this::reportState, "state").start();
             getSystemService(ConnectivityManager.class).registerNetworkCallback(
                     new NetworkRequest.Builder().build(), networks);
             int code = daemon.waitFor();
@@ -389,10 +388,132 @@ public class CoreService extends Service {
                     case "reply":
                         if (!NotifyRelay.reply(event.optString("key"), event.optString("text"))) tell(getString(R.string.reply_failed));
                         break;
+                    case "screen":
+                        new Thread(() -> ScreenCapture.capture(this), "screen").start();
+                        break;
+                    case "ui":
+                        new Thread(this::dumpTree, "ui").start();
+                        break;
+                    case "gesture":
+                        if (!PerekatAccessibilityService.handle(event.optJSONObject("gesture"))) {
+                            Log.w(TAG, "gesture not performed");
+                        }
+                        break;
                 }
             } catch (Exception e) {
                 sleep(1000);
             }
+        }
+    }
+
+    /** Reads the accessibility tree of the screen in front and sends it. */
+    private void dumpTree() {
+        JSONObject tree = PerekatAccessibilityService.tree();
+        if (tree == null) {
+            postHost("host/ui", null, getString(R.string.accessibility_off));
+            return;
+        }
+        postHost("host/ui", tree.toString().getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    /**
+     * Keeps the status notification in step with what the daemon announces:
+     * the features of perekat.caps and the health of every link.
+     */
+    private void reportState() {
+        String shown = null;
+        while (running) {
+            try {
+                JSONObject state = new JSONObject(call("GET", "host/state", null, 5000));
+                String text = describe(state);
+                if (!text.equals(shown)) {
+                    shown = text;
+                    getSystemService(NotificationManager.class).notify(1, statusNotification(text));
+                }
+            } catch (Exception ignored) {
+                // The daemon is not up yet; try again in a moment.
+            }
+            sleep(15_000);
+        }
+    }
+
+    /** One line about the features and links in the daemon's state. */
+    private String describe(JSONObject state) {
+        int online = 0;
+        boolean relay = false;
+        long rtt = -1;
+        JSONArray devices = state.optJSONArray("devices");
+        if (devices != null) {
+            for (int i = 0; i < devices.length(); i++) {
+                JSONObject device = devices.optJSONObject(i);
+                JSONObject health = device == null ? null : device.optJSONObject("health");
+                String transport = health == null ? "offline" : health.optString("transport", "offline");
+                if ("offline".equals(transport)) continue;
+                online++;
+                if ("relay".equals(transport)) relay = true;
+                long ms = health.optLong("rttMs", -1);
+                if (ms >= 0 && (rtt < 0 || ms < rtt)) rtt = ms;
+            }
+        }
+        JSONObject caps = state.optJSONObject("caps");
+        int features = caps == null ? 0 : caps.length();
+        String links = online == 0 ? getString(R.string.status_offline)
+                : relay ? getString(R.string.status_relay) : getString(R.string.status_lan);
+        String text = getString(R.string.status_line, online, features) + " · " + links;
+        if (rtt >= 0) text += " " + getString(R.string.status_rtt, rtt);
+        return text;
+    }
+
+    /** The ongoing notification, with an optional status line. */
+    private Notification statusNotification(String text) {
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_SERVICE)
+                .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+                .setContentTitle(getString(R.string.running))
+                .setContentIntent(openApp())
+                .setOngoing(true);
+        if (text != null) builder.setContentText(text);
+        return builder.build();
+    }
+
+    /**
+     * Android 14 wants the media projection foreground service type running
+     * before a projection is taken.
+     */
+    void promoteProjection() {
+        if (Build.VERSION.SDK_INT < 34) return;
+        CountDownLatch done = new CountDownLatch(1);
+        main.post(() -> {
+            try {
+                startForeground(1, statusNotification(getString(R.string.screen_capturing)),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } finally {
+                done.countDown();
+            }
+        });
+        try {
+            done.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Sends a picture or tree, or why there is none, to a host bridge path. */
+    static void postHost(String path, byte[] data, String error) {
+        try {
+            if (error != null) path += "?error=" + URLEncoder.encode(error, "UTF-8");
+            HttpURLConnection connection = open("POST", path);
+            connection.setReadTimeout(10_000);
+            if (data != null) {
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(data.length);
+                try (OutputStream out = connection.getOutputStream()) {
+                    out.write(data);
+                }
+            }
+            connection.getResponseCode();
+            connection.disconnect();
+        } catch (Exception e) {
+            Log.w(TAG, "post " + path, e);
         }
     }
 

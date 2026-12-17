@@ -26,4 +26,15 @@
     <string name="lock_admin">Позволяет сопряжённому компьютеру заблокировать экран этого телефона.</string>
     <string name="lock_denied">Компьютер просит заблокировать телефон, но блокировка не разрешена в настройках Переката</string>
     <string name="reply_failed">Ответ не отправлен: уведомление уже закрыто</string>
+    <string name="accessibility_label">Управление планшетом</string>
+    <string name="accessibility_desc">Позволяет сопряжённому компьютеру нажимать и листать экран, а также читать, что на нём показано.</string>
+    <string name="accessibility_off">Служба спец. возможностей Переката выключена</string>
+    <string name="screen_denied">Захват экрана не разрешён: откройте Перекат и разрешите его</string>
+    <string name="screen_empty">Экран не отдал кадр</string>
+    <string name="screen_capturing">Снимаю экран по запросу</string>
+    <string name="status_line">%1$d устройств · %2$d возможностей</string>
+    <string name="status_lan">локальная сеть</string>
+    <string name="status_relay">через релей</string>
+    <string name="status_offline">нет связи</string>
+    <string name="status_rtt">· %1$d мс</string>
 </resources>

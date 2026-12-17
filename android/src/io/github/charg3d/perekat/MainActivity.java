@@ -188,6 +188,18 @@ public class MainActivity extends Activity {
                     .putExtra(android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.lock_admin))));
         }
 
+        /** Opens the settings where the touch-replaying service is turned on. */
+        @JavascriptInterface
+        public void accessibilityAccess() {
+            main.post(() -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        }
+
+        /** Asks, once, for permission to capture the screen. */
+        @JavascriptInterface
+        public void screenAccess() {
+            main.post(() -> startActivity(new Intent(MainActivity.this, ScreenPermissionActivity.class)));
+        }
+
         @JavascriptInterface
         public void quit() {
             main.post(() -> {
