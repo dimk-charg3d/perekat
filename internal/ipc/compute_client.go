@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/charg3d/perekat/internal/adb"
 	"github.com/charg3d/perekat/internal/compute"
 )
 
@@ -101,6 +102,13 @@ func (c *Client) Screen(ctx context.Context, device string, maxWidth int, maxByt
 		return nil, ErrTooLarge
 	}
 	return data, nil
+}
+
+// ADBDevices lists the Android devices reachable over adb.
+func (c *Client) ADBDevices(ctx context.Context) ([]adb.Device, error) {
+	var out []adb.Device
+	err := c.do(ctx, http.MethodGet, "/adb/devices", nil, &out)
+	return out, err
 }
 
 // DeviceGesture is one gesture or UI request for a device.

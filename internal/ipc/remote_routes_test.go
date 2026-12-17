@@ -235,3 +235,39 @@ func decideNext(t *testing.T, b *agentpolicy.Broker, choice agentpolicy.Choice) 
 	}
 	t.Error("no approval was requested")
 }
+
+// An adb device is local: the broker's paired check must not treat its
+// serial as an unknown Perekat device.
+func TestADBGestureIsLocalForTheBroker(t *testing.T) {
+	client := fakeADB(t, "exit 0\n")
+	broker := agentpolicy.New(agentpolicy.Config{
+		Profile: agentpolicy.ProfileInteractive,
+		Timeout: 5 * time.Second,
+		Paired:  func(id string) bool { return id == "" || id == "tablet" },
+	})
+	srv := httptest.NewServer(Handler(newTestCore(t), WithAgent(broker), WithADB(client)))
+	defer srv.Close()
+
+	go decideNext(t, broker, agentpolicy.AllowOnce)
+	resp := postJSON(t, srv.URL+"/device/gesture", DeviceGesture{Device: "adb:abc", Op: "back"}, nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+func TestADBDevicesRoute(t *testing.T) {
+	client := fakeADB(t, `cat <<'ADBEOF'
+List of devices attached
+R58M123	device product:beyond1 model:SM_G973F transport_id:1
+192.168.1.5:5555	device model:Pixel transport_id:2
+ADBEOF
+`)
+	srv := httptest.NewServer(Handler(newTestCore(t), WithADB(client)))
+	defer srv.Close()
+
+	var list []adb.Device
+	getJSON(t, srv.URL+"/adb/devices", &list)
+	if len(list) != 2 || list[0].Serial != "R58M123" || !list[0].USB || list[1].USB {
+		t.Fatalf("devices = %+v", list)
+	}
+}

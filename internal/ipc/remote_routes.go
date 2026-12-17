@@ -45,8 +45,14 @@ func authorizeDevice(ctx context.Context, b *agentpolicy.Broker, tool string, ac
 			return errors.New("controlling a device needs the interactive profile")
 		}
 	}
+	// An adb device is local: the broker's paired check must not see its
+	// serial as an unknown Perekat device. The summary names it instead.
+	policyDevice := device
+	if _, ok := adbSerial(device); ok {
+		policyDevice = ""
+	}
 	res, err := b.AuthorizeResult(ctx, agentpolicy.Request{
-		DeviceID: device, Tool: tool, Action: action, Summary: summary,
+		DeviceID: policyDevice, Tool: tool, Action: action, Summary: summary,
 	})
 	if err != nil {
 		return err
@@ -91,6 +97,21 @@ func registerRemoteRoutes(c *core.Core, broker *agentpolicy.Broker, adbClient *a
 		return true
 	}
 	return []route{
+		// adb_devices lists the Android devices wired over USB or Wi-Fi ADB.
+		{http.MethodGet, "/adb/devices", func(w http.ResponseWriter, r *http.Request) {
+			if adbUnavailable(w) {
+				return
+			}
+			devices, err := adbClient.List(r.Context())
+			if err != nil {
+				WriteError(w, http.StatusBadGateway, "adb_failed", err.Error())
+				return
+			}
+			if devices == nil {
+				devices = []adb.Device{}
+			}
+			writeJSON(w, devices)
+		}},
 		// screen captures this device, another Perekat device or an adb one.
 		{http.MethodGet, "/screen", func(w http.ResponseWriter, r *http.Request) {
 			q := r.URL.Query()

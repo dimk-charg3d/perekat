@@ -1,4 +1,5 @@
 DELETE /clipboard
+GET /adb/devices
 GET /agent/approvals
 GET /agent/approvals/{id}
 GET /agent/audit

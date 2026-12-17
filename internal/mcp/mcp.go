@@ -161,6 +161,11 @@ func (s *Server) policyDevice(ctx context.Context, device string) string {
 	if device == "" || device == "self" {
 		return ""
 	}
+	// An adb device is a tablet wired to this machine: the policy check is
+	// local, and the serial is not a paired Perekat device.
+	if strings.HasPrefix(device, "adb:") {
+		return ""
+	}
 	devices, err := s.daemon.Devices(ctx)
 	if err != nil {
 		return device
