@@ -135,7 +135,7 @@ func (s *Server) resourceTaskLogs(ctx context.Context, req *sdk.ReadResourceRequ
 	if err := s.authorize(ctx, "compute_logs", agentpolicy.ActionRead, "", ""); err != nil {
 		return nil, err
 	}
-	data, more, err := s.daemon.ComputeLogs(ctx, id, 0, maxLogBytes)
+	data, more, err := s.daemon.ComputeLogs(ctx, "", id, 0, maxLogBytes)
 	if err != nil {
 		return nil, err
 	}

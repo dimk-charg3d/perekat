@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -44,6 +45,8 @@ type fakeDaemon struct {
 	// auth, when set, is the real policy the tool asks, such as a Broker.
 	auth func(context.Context, agentpolicy.Request) (agentpolicy.Result, error)
 
+	gotDevice     string
+	gesture       ipc.DeviceGesture
 	gotMaxBytes   int64
 	gotOffset     int64
 	gotLimit      int
@@ -109,7 +112,10 @@ func (f *fakeDaemon) Notify(context.Context, string, string, string) error { ret
 
 func (f *fakeDaemon) Open(context.Context, string, string) error { return f.err }
 
-func (f *fakeDaemon) Screen(context.Context, string, int64) ([]byte, error) { return f.png, f.err }
+func (f *fakeDaemon) Screen(_ context.Context, device string, maxWidth int, _ int64) ([]byte, error) {
+	f.gotDevice, f.gotLimit = device, maxWidth
+	return f.png, f.err
+}
 
 func (f *fakeDaemon) Commands(context.Context, string) ([]Command, error) {
 	return f.commands, f.err
@@ -120,23 +126,40 @@ func (f *fakeDaemon) Run(_ context.Context, _, command string) error {
 	return f.err
 }
 
-func (f *fakeDaemon) ComputeRecipes(context.Context) ([]compute.Info, error) {
+func (f *fakeDaemon) ComputeRecipes(_ context.Context, device string) ([]compute.Info, error) {
+	f.gotDevice = device
 	return f.recipes, f.err
 }
 
-func (f *fakeDaemon) ComputeSubmit(context.Context, compute.SubmitRequest) (compute.Task, error) {
+func (f *fakeDaemon) ComputeSubmit(_ context.Context, device string, _ compute.SubmitRequest) (compute.Task, error) {
+	f.gotDevice = device
 	return f.task, f.err
 }
 
-func (f *fakeDaemon) ComputeStatus(context.Context, string) (compute.Task, error) {
+func (f *fakeDaemon) ComputeStatus(_ context.Context, device, _ string) (compute.Task, error) {
+	f.gotDevice = device
 	return f.task, f.err
 }
 
-func (f *fakeDaemon) ComputeLogs(context.Context, string, int64, int) ([]byte, bool, error) {
+func (f *fakeDaemon) ComputeLogs(_ context.Context, device, _ string, _ int64, _ int) ([]byte, bool, error) {
+	f.gotDevice = device
 	return f.logs, f.more, f.err
 }
 
-func (f *fakeDaemon) ComputeCancel(context.Context, string) error { return f.err }
+func (f *fakeDaemon) ComputeCancel(_ context.Context, device, _ string) error {
+	f.gotDevice = device
+	return f.err
+}
+
+func (f *fakeDaemon) Gesture(_ context.Context, g ipc.DeviceGesture) error {
+	f.gesture = g
+	return f.err
+}
+
+func (f *fakeDaemon) UITree(_ context.Context, device string) (ipc.UITreeAnswer, error) {
+	f.gotDevice = device
+	return ipc.UITreeAnswer{Device: device, Format: "json", Tree: json.RawMessage(`{"ok":true}`)}, f.err
+}
 
 func TestDevicesList(t *testing.T) {
 	f := &fakeDaemon{devices: []Device{{ID: "a", Name: "laptop"}, {ID: "b", Name: "phone"}}}
@@ -497,7 +520,7 @@ func TestComputeTools(t *testing.T) {
 		more:    true,
 	}
 	s := New(f)
-	if _, list, err := s.computeRecipes(context.Background(), nil, noInput{}); err != nil || len(list) != 1 {
+	if _, list, err := s.computeRecipes(context.Background(), nil, recipesIn{}); err != nil || len(list) != 1 {
 		t.Fatalf("recipes = %+v, err %v", list, err)
 	}
 	if _, task, err := s.computeSubmit(context.Background(), nil, submitIn{Recipe: "go-test"}); err != nil || task.ID != "t_1" {
@@ -542,4 +565,62 @@ func testPNG(t *testing.T, w, h int) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestScreenCaptureSendsDeviceAndWidth(t *testing.T) {
+	f := &fakeDaemon{png: testPNG(t, 200, 100)}
+	if _, _, err := New(f).screenCapture(context.Background(), nil, captureIn{Device: "tablet", MaxWidth: 40}); err != nil {
+		t.Fatal(err)
+	}
+	if f.gotDevice != "tablet" || f.gotLimit != 40 {
+		t.Fatalf("daemon saw device %q width %d", f.gotDevice, f.gotLimit)
+	}
+}
+
+func TestComputeToolsNameTheDevice(t *testing.T) {
+	f := &fakeDaemon{recipes: []compute.Info{{Name: "go-test"}}, task: compute.Task{ID: "t_1"}}
+	s := New(f)
+	if _, _, err := s.computeRecipes(context.Background(), nil, recipesIn{Device: "tablet"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.gotDevice != "tablet" {
+		t.Fatalf("recipes device = %q", f.gotDevice)
+	}
+	if _, _, err := s.computeSubmit(context.Background(), nil, submitIn{Device: "tablet", Recipe: "go-test"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.gotDevice != "tablet" || f.lastRequest.DeviceID != "tablet" {
+		t.Fatalf("submit device = %q, policy device = %q", f.gotDevice, f.lastRequest.DeviceID)
+	}
+}
+
+func TestDeviceGestureTool(t *testing.T) {
+	f := &fakeDaemon{}
+	if _, _, err := New(f).deviceGesture(context.Background(), nil, gestureIn{
+		Device: "adb:abc", Op: "swipe", X: 1, Y: 2, X2: 3, Y2: 4, DurationMs: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if f.gesture.Device != "adb:abc" || f.gesture.Op != "swipe" || f.gesture.X2 != 3 || f.gesture.DurationMs != 100 {
+		t.Fatalf("gesture = %+v", f.gesture)
+	}
+	for _, in := range []gestureIn{{Op: "tap"}, {Device: "self", Op: "tap"}} {
+		if _, _, err := New(f).deviceGesture(context.Background(), nil, in); err == nil {
+			t.Fatalf("gesture %+v was accepted", in)
+		}
+	}
+}
+
+func TestDeviceUITreeTool(t *testing.T) {
+	f := &fakeDaemon{}
+	_, out, err := New(f).deviceUITree(context.Background(), nil, uiTreeIn{Device: "tablet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.gotDevice != "tablet" || out.Device != "tablet" || out.Format != "json" || out.Tree != `{"ok":true}` {
+		t.Fatalf("out = %+v, device = %q", out, f.gotDevice)
+	}
+	if _, _, err := New(f).deviceUITree(context.Background(), nil, uiTreeIn{}); err == nil {
+		t.Fatal("an empty device was accepted")
+	}
 }

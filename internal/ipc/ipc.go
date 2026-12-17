@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charg3d/perekat/internal/adb"
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/core"
@@ -115,6 +116,7 @@ type options struct {
 	agent   *agentpolicy.Broker
 	compute *compute.Manager
 	mcp     MCPBridge
+	adb     *adb.Client
 }
 
 // WithAgent adds the agent approval and audit routes, backed by b. Without it
@@ -127,6 +129,12 @@ func WithAgent(b *agentpolicy.Broker) Option {
 // WithCompute adds the compute routes, backed by m.
 func WithCompute(m *compute.Manager) Option {
 	return func(o *options) { o.compute = m }
+}
+
+// WithADB adds the ADB fallback for Android devices, backed by client. Without
+// it an adb:<serial> device answers 503.
+func WithADB(client *adb.Client) Option {
+	return func(o *options) { o.adb = client }
 }
 
 // WithMCP adds the MCP over HTTP status routes, backed by bridge.
@@ -145,7 +153,7 @@ func newServer(c *core.Core, opts ...Option) *Server {
 	}
 	s := New()
 	for _, group := range [][]route{
-		registerDeviceRoutes(c),
+		registerDeviceRoutes(c, o.agent, o.adb),
 		registerFileRoutes(c),
 		registerClipboardRoutes(c),
 		registerSettingsRoutes(c),
@@ -153,7 +161,7 @@ func newServer(c *core.Core, opts ...Option) *Server {
 		registerTransferRoutes(c),
 		registerEventRoutes(c),
 		registerAgentRoutes(c, o.agent, o.compute, o.mcp),
-		registerComputeRoutes(o.compute),
+		registerComputeRoutes(c, o.compute),
 	} {
 		for _, r := range group {
 			s.Handle(r.Method, r.Pattern, r.Handler)

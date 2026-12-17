@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/charg3d/perekat/internal/adb"
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/core"
@@ -133,7 +134,10 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	}
 	defer bridge.Close()
 
-	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager), ipc.WithMCP(bridge)}
+	installStreamServices(c, manager, broker)
+	defer c.SetStreamServices(nil)
+
+	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager), ipc.WithMCP(bridge), ipc.WithADB(&adb.Client{})}
 	setLocalOptions(opts)
 	defer setLocalOptions(nil)
 

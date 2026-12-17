@@ -11,38 +11,53 @@ import (
 	"github.com/charg3d/perekat/internal/compute"
 )
 
-// ComputeRecipes lists the recipes this device accepts.
-func (c *Client) ComputeRecipes(ctx context.Context) ([]compute.Info, error) {
+// deviceQuery adds the device to a path when one is named.
+func deviceQuery(path, device string) string {
+	if device == "" {
+		return path
+	}
+	sep := "?"
+	if u, err := url.Parse(path); err == nil && u.RawQuery != "" {
+		sep = "&"
+	}
+	return path + sep + "device=" + url.QueryEscape(device)
+}
+
+// ComputeRecipes lists the recipes of this device or of device.
+func (c *Client) ComputeRecipes(ctx context.Context, device string) ([]compute.Info, error) {
 	var out []compute.Info
-	err := c.do(ctx, http.MethodGet, "/compute/recipes", nil, &out)
+	err := c.do(ctx, http.MethodGet, deviceQuery("/compute/recipes", device), nil, &out)
 	return out, err
 }
 
-// ComputeSubmit starts a recipe.
-func (c *Client) ComputeSubmit(ctx context.Context, req compute.SubmitRequest) (compute.Task, error) {
+// ComputeSubmit starts a recipe on this device or on device.
+func (c *Client) ComputeSubmit(ctx context.Context, device string, req compute.SubmitRequest) (compute.Task, error) {
 	var out compute.Task
-	err := c.do(ctx, http.MethodPost, "/compute/submit", req, &out)
+	err := c.do(ctx, http.MethodPost, deviceQuery("/compute/submit", device), req, &out)
 	return out, err
 }
 
 // ComputeTasks lists the tasks of this device.
-func (c *Client) ComputeTasks(ctx context.Context) ([]compute.Task, error) {
+func (c *Client) ComputeTasks(ctx context.Context, device string) ([]compute.Task, error) {
 	var out []compute.Task
-	err := c.do(ctx, http.MethodGet, "/compute/tasks", nil, &out)
+	err := c.do(ctx, http.MethodGet, deviceQuery("/compute/tasks", device), nil, &out)
 	return out, err
 }
 
 // ComputeStatus returns one task.
-func (c *Client) ComputeStatus(ctx context.Context, id string) (compute.Task, error) {
+func (c *Client) ComputeStatus(ctx context.Context, device, id string) (compute.Task, error) {
 	var out compute.Task
-	err := c.do(ctx, http.MethodGet, "/compute/tasks/"+url.PathEscape(id), nil, &out)
+	err := c.do(ctx, http.MethodGet, deviceQuery("/compute/tasks/"+url.PathEscape(id), device), nil, &out)
 	return out, err
 }
 
 // ComputeLogs reads a task's output from offset and reports whether more is
 // left.
-func (c *Client) ComputeLogs(ctx context.Context, id string, offset int64, limit int) ([]byte, bool, error) {
+func (c *Client) ComputeLogs(ctx context.Context, device, id string, offset int64, limit int) ([]byte, bool, error) {
 	q := url.Values{"offset": {strconv.FormatInt(offset, 10)}, "limit": {strconv.Itoa(limit)}}
+	if device != "" {
+		q.Set("device", device)
+	}
 	var out struct {
 		Data []byte `json:"data"`
 		More bool   `json:"more"`
@@ -52,16 +67,20 @@ func (c *Client) ComputeLogs(ctx context.Context, id string, offset int64, limit
 }
 
 // ComputeCancel stops a task.
-func (c *Client) ComputeCancel(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodPost, "/compute/tasks/"+url.PathEscape(id)+"/cancel", nil, nil)
+func (c *Client) ComputeCancel(ctx context.Context, device, id string) error {
+	return c.do(ctx, http.MethodPost, deviceQuery("/compute/tasks/"+url.PathEscape(id)+"/cancel", device), nil, nil)
 }
 
-// Screen returns this device's screen as a PNG, at most maxBytes.
-func (c *Client) Screen(ctx context.Context, device string, maxBytes int64) ([]byte, error) {
+// Screen returns the screen of a device as a PNG, at most maxBytes and at
+// most maxWidth pixels wide (zero means the daemon's default).
+func (c *Client) Screen(ctx context.Context, device string, maxWidth int, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = 16 << 20
 	}
 	q := url.Values{"device": {device}}
+	if maxWidth > 0 {
+		q.Set("maxWidth", strconv.Itoa(maxWidth))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://perekat/screen?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
@@ -82,6 +101,31 @@ func (c *Client) Screen(ctx context.Context, device string, maxBytes int64) ([]b
 		return nil, ErrTooLarge
 	}
 	return data, nil
+}
+
+// DeviceGesture is one gesture or UI request for a device.
+type DeviceGesture struct {
+	Device     string `json:"device,omitempty"`
+	Op         string `json:"op"`
+	X          int    `json:"x,omitempty"`
+	Y          int    `json:"y,omitempty"`
+	X2         int    `json:"x2,omitempty"`
+	Y2         int    `json:"y2,omitempty"`
+	DurationMs int    `json:"durationMs,omitempty"`
+	Key        string `json:"key,omitempty"`
+	Text       string `json:"text,omitempty"`
+}
+
+// Gesture carries out a gesture on a device after its policy approval.
+func (c *Client) Gesture(ctx context.Context, g DeviceGesture) error {
+	return c.do(ctx, http.MethodPost, "/device/gesture", g, nil)
+}
+
+// UITree reads the accessibility tree of a device.
+func (c *Client) UITree(ctx context.Context, device string) (UITreeAnswer, error) {
+	var out UITreeAnswer
+	err := c.do(ctx, http.MethodGet, deviceQuery("/device/ui_tree", device), nil, &out)
+	return out, err
 }
 
 // ErrTooLarge is returned when an answer is bigger than the caller allows.
