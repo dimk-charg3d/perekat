@@ -1,12 +1,19 @@
 package core
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -215,5 +222,199 @@ func TestNoMuxWithoutStreamCapability(t *testing.T) {
 	a.mu.Unlock()
 	if health.Streams {
 		t.Error("stream support should be reported as absent")
+	}
+}
+
+// openOn opens a stream service from a to b.
+func openOn(t *testing.T, a, b *Core, service string) stream.Stream {
+	t.Helper()
+	m := muxOf(t, a, b.Self().DeviceID)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := m.Open(ctx, stream.OpenOptions{Service: service})
+	if err != nil {
+		t.Fatalf("open %s: %v", service, err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestStreamFSFileRoundTrip(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+	connectCores(t, a, b)
+
+	path := filepath.Join(b.dir, "streamed.bin")
+	content := []byte("first line\nsecond line\n")
+
+	// put: header, raw bytes, half close.
+	up := openOn(t, a, b, fsService)
+	if _, err := fmt.Fprintf(up, `{"op":"put","path":%q}`+"\n", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := up.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := up.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, up); err != nil {
+		t.Fatalf("waiting for the put: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(content) {
+		t.Fatalf("written file = %q, %v", got, err)
+	}
+
+	// get: the same bytes come back, streamed.
+	down := openOn(t, a, b, fsService)
+	if _, err := fmt.Fprintf(down, `{"op":"get","path":%q,"offset":6}`+"\n", path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(down)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(content[6:]) {
+		t.Fatalf("read back %q, want %q", got, content[6:])
+	}
+}
+
+// A peer cannot use fs.v1 to reach outside what the file access settings and
+// the path sandbox allow.
+func TestStreamFSRespectsSandbox(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+	connectCores(t, a, b)
+
+	b.settingsMu.Lock()
+	b.stored.FileAccessOff = true
+	b.settingsMu.Unlock()
+
+	s := openOn(t, a, b, fsService)
+	if _, err := fmt.Fprintf(s, `{"op":"get","path":%q}`+"\n", filepath.Join(b.dir, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(s); err == nil {
+		t.Fatal("a get succeeded while file access was off")
+	}
+}
+
+func TestStreamComputeService(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+
+	var seen string
+	b.SetStreamServices(&StreamServices{Compute: func(peer protocol.Identity) stream.ServiceHandler {
+		return func(ctx context.Context, s stream.Stream) error {
+			seen = peer.DeviceID
+			line, err := bufio.NewReader(s).ReadString('\n')
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(s, "pong %s", line)
+			return err
+		}
+	}})
+	defer b.SetStreamServices(nil)
+	connectCores(t, a, b)
+
+	s := openOn(t, a, b, computeService)
+	if _, err := fmt.Fprintln(s, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := bufio.NewReader(s).ReadString('\n')
+	if err != nil && got == "" {
+		t.Fatal(err)
+	}
+	if got != "pong ping\n" {
+		t.Fatalf("answer = %q", got)
+	}
+	if seen != a.Self().DeviceID {
+		t.Fatalf("handler saw peer %q, want %q", seen, a.Self().DeviceID)
+	}
+}
+
+// Without an installed handler the service is not authorized: the open is
+// reset instead of reaching a handler.
+func TestStreamServiceNotInstalled(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+	connectCores(t, a, b)
+
+	s := openOn(t, a, b, computeService)
+	if _, err := s.Read(make([]byte, 16)); err == nil {
+		t.Fatal("an uninstalled service was accepted")
+	}
+}
+
+// tinyPNG encodes a w x h opaque image.
+func tinyPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestStreamScreenLimits(t *testing.T) {
+	cases := []struct {
+		name      string
+		authorize error
+		capture   func() ([]byte, error)
+		request   string
+		wantError bool
+	}{
+		{name: "fits", capture: func() ([]byte, error) { return tinyPNG(t, 8, 4), nil }, request: `{"maxWidth":64,"maxHeight":64}`},
+		{name: "resolution", capture: func() ([]byte, error) { return tinyPNG(t, 32, 4), nil }, request: `{"maxWidth":16}`, wantError: true},
+		{name: "bytes", capture: func() ([]byte, error) { return tinyPNG(t, 8, 4), nil }, request: `{"maxBytes":8}`, wantError: true},
+		{name: "denied", authorize: errors.New("no"), capture: func() ([]byte, error) { return tinyPNG(t, 8, 4), nil }, wantError: true},
+		{name: "capture fails", capture: func() ([]byte, error) { return nil, errors.New("no display") }, wantError: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+			b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+			pairCores(t, a, b)
+			b.SetStreamServices(&StreamServices{Screen: func(protocol.Identity) stream.ServiceHandler {
+				return ScreenHandler(func(context.Context) error { return tc.authorize }, tc.capture)
+			}})
+			defer b.SetStreamServices(nil)
+			connectCores(t, a, b)
+
+			s := openOn(t, a, b, screenService)
+			if _, err := fmt.Fprintln(s, tc.request); err != nil {
+				t.Fatal(err)
+			}
+			br := bufio.NewReader(s)
+			line, err := br.ReadBytes('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			var head screenHeader
+			if err := json.Unmarshal(line, &head); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantError {
+				if head.Error == "" {
+					t.Fatalf("header = %+v, want an error", head)
+				}
+				return
+			}
+			if head.Error != "" {
+				t.Fatalf("header = %+v", head)
+			}
+			data := make([]byte, head.Bytes)
+			if _, err := io.ReadFull(br, data); err != nil {
+				t.Fatal(err)
+			}
+			if head.Width != 8 || head.Height != 4 || len(data) == 0 {
+				t.Fatalf("header = %+v, %d bytes", head, len(data))
+			}
+		})
 	}
 }
