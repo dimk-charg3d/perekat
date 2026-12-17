@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -303,33 +307,47 @@ func (c *Core) fsStreamGet(ctx context.Context, l *link.Link, s stream.Stream, r
 
 // --- screen.v1: a bounded screenshot ----------------------------------------
 
-// Hard caps of a remote screenshot. A request may ask for less, never more.
+// Bounds of a remote screenshot. A request may ask for less, never more.
 const (
-	MaxScreenWidth  = 1920
-	MaxScreenHeight = 1080
-	MaxScreenBytes  = 4 << 20
+	// DefaultScreenWidth is the widest picture sent when none is asked.
+	DefaultScreenWidth = 1600
+	MaxScreenWidth     = 1920
+	MaxScreenHeight    = 1200
+	MaxScreenBytes     = 4 << 20
+	// MaxScreenPixels refuses to decode a picture larger than this: a broken
+	// or hostile capture must not exhaust the daemon's memory.
+	MaxScreenPixels = 40 << 20
+	// DefaultScreenQuality is the JPEG quality when none is asked.
+	DefaultScreenQuality = 80
+	DefaultScreenTimeout = 15 * time.Second
+	MaxScreenTimeout     = 60 * time.Second
+	MinScreenTimeout     = time.Second
 )
 
 // screenRequest is the header line of a screen.v1 stream.
 type screenRequest struct {
-	MaxWidth  int `json:"maxWidth,omitempty"`
-	MaxHeight int `json:"maxHeight,omitempty"`
-	MaxBytes  int `json:"maxBytes,omitempty"`
+	MaxWidth  int    `json:"maxWidth,omitempty"`
+	MaxHeight int    `json:"maxHeight,omitempty"`
+	MaxBytes  int    `json:"maxBytes,omitempty"`
+	Format    string `json:"format,omitempty"` // png or jpeg
+	Quality   int    `json:"quality,omitempty"`
+	TimeoutMs int    `json:"timeoutMs,omitempty"`
 }
 
-// screenHeader is the answer line; the PNG follows when Error is empty.
+// screenHeader is the answer line; the picture follows when Error is empty.
 type screenHeader struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 	Bytes  int    `json:"bytes"`
+	Format string `json:"format,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
 
 // ScreenHandler serves screen.v1: it asks authorize, captures the screen with
-// capture and sends a PNG that fits the requested and hard limits. A capture
-// that is too large is refused rather than scaled, so a remote peer never
-// chooses how much memory the picture costs.
-func ScreenHandler(authorize func(context.Context) error, capture func() ([]byte, error)) stream.ServiceHandler {
+// capture and sends a picture that fits the requested and hard bounds. The
+// format is png or jpeg (quality 80 by default), and the capture is bounded by
+// a timeout so a stuck platform tool cannot hold the stream forever.
+func ScreenHandler(authorize func(context.Context) error, capture func(context.Context) ([]byte, error)) stream.ServiceHandler {
 	return func(ctx context.Context, s stream.Stream) error {
 		br := bufio.NewReaderSize(s, 4096)
 		line, err := br.ReadBytes('\n')
@@ -342,9 +360,15 @@ func ScreenHandler(authorize func(context.Context) error, capture func() ([]byte
 				return fmt.Errorf("screen stream: decode request: %w", err)
 			}
 		}
-		maxW := clampScreenLimit(req.MaxWidth, MaxScreenWidth)
+		maxW := screenWidth(req.MaxWidth)
 		maxH := clampScreenLimit(req.MaxHeight, MaxScreenHeight)
 		maxB := clampScreenLimit(req.MaxBytes, MaxScreenBytes)
+		format := screenFormat(req.Format)
+		quality := req.Quality
+		if quality <= 0 {
+			quality = DefaultScreenQuality
+		}
+		timeout := screenTimeout(req.TimeoutMs)
 
 		fail := func(err error) error {
 			_ = json.NewEncoder(s).Encode(screenHeader{Error: err.Error()})
@@ -358,19 +382,20 @@ func ScreenHandler(authorize func(context.Context) error, capture func() ([]byte
 		if capture == nil {
 			return fail(errors.New("screen capture is not available on this device"))
 		}
-		data, err := capture()
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		raw, err := capture(ctx)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fail(fmt.Errorf("screen capture took longer than %s", timeout))
+			}
+			return fail(err)
+		}
+		data, width, height, err := EncodeScreen(raw, maxW, maxH, maxB, format, quality)
 		if err != nil {
 			return fail(err)
 		}
-		cfg, err := png.DecodeConfig(bytes.NewReader(data))
-		if err != nil {
-			return fail(fmt.Errorf("not a PNG: %w", err))
-		}
-		if cfg.Width > maxW || cfg.Height > maxH || len(data) > maxB {
-			return fail(fmt.Errorf("capture is %dx%d, %d bytes; the limit is %dx%d, %d bytes",
-				cfg.Width, cfg.Height, len(data), maxW, maxH, maxB))
-		}
-		if err := json.NewEncoder(s).Encode(screenHeader{Width: cfg.Width, Height: cfg.Height, Bytes: len(data)}); err != nil {
+		if err := json.NewEncoder(s).Encode(screenHeader{Width: width, Height: height, Bytes: len(data), Format: format}); err != nil {
 			return err
 		}
 		if _, err := s.Write(data); err != nil {
@@ -380,7 +405,37 @@ func ScreenHandler(authorize func(context.Context) error, capture func() ([]byte
 	}
 }
 
-// clampLimit bounds a requested limit: zero or negative means the hard cap.
+// screenWidth bounds a requested width: zero means 1600 and anything wider is
+// cut to the hard cap.
+func screenWidth(want int) int {
+	if want <= 0 {
+		return DefaultScreenWidth
+	}
+	return min(want, MaxScreenWidth)
+}
+
+// screenFormat normalizes the picture format; an unknown name is refused by
+// EncodeScreen rather than silently replaced.
+func screenFormat(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" {
+		return "jpeg"
+	}
+	return name
+}
+
+// screenTimeout bounds a capture: one second to a minute, 15 seconds by
+// default.
+func screenTimeout(ms int) time.Duration {
+	if ms <= 0 {
+		return DefaultScreenTimeout
+	}
+	d := time.Duration(ms) * time.Millisecond
+	return min(max(d, MinScreenTimeout), MaxScreenTimeout)
+}
+
+// clampScreenLimit bounds a requested limit: zero or negative means the hard
+// cap.
 func clampScreenLimit(want, hard int) int {
 	if want <= 0 || want > hard {
 		return hard
@@ -388,5 +443,177 @@ func clampScreenLimit(want, hard int) int {
 	return want
 }
 
+// EncodeScreen turns a captured picture (PNG or JPEG) into one that fits the
+// bounds: it is scaled down to maxW x maxH, then encoded as format (png or
+// jpeg at quality). A picture that is already a small enough PNG is returned
+// untouched.
+func EncodeScreen(raw []byte, maxW, maxH, maxBytes int, format string, quality int) ([]byte, int, int, error) {
+	if format != "png" && format != "jpeg" {
+		return nil, 0, 0, fmt.Errorf("unknown picture format %q (want png or jpeg)", format)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("the capture is not an image: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > MaxScreenPixels {
+		return nil, 0, 0, fmt.Errorf("the capture is %dx%d, too large to decode", cfg.Width, cfg.Height)
+	}
+	scale := float64(maxW) / float64(cfg.Width)
+	if maxH > 0 {
+		scale = min(scale, float64(maxH)/float64(cfg.Height))
+	}
+	scale = min(scale, 1)
+	isPNG := bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n"))
+	if scale >= 1 && format == "png" && isPNG {
+		if len(raw) > maxBytes {
+			return nil, 0, 0, fmt.Errorf("the capture is %d bytes; the limit is %d bytes", len(raw), maxBytes)
+		}
+		return raw, cfg.Width, cfg.Height, nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("decode the capture: %w", err)
+	}
+	width, height := cfg.Width, cfg.Height
+	if scale < 1 {
+		width = max(1, int(float64(cfg.Width)*scale))
+		height = max(1, int(float64(cfg.Height)*scale))
+		img = scaleImage(img, width, height)
+	}
+	var out bytes.Buffer
+	if format == "png" {
+		err = png.Encode(&out, img)
+	} else {
+		err = jpeg.Encode(&out, img, &jpeg.Options{Quality: min(max(quality, 1), 100)})
+	}
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("encode the capture: %w", err)
+	}
+	if out.Len() > maxBytes {
+		return nil, 0, 0, fmt.Errorf("the capture is %d bytes as %s; the limit is %d bytes", out.Len(), format, maxBytes)
+	}
+	return out.Bytes(), width, height, nil
+}
+
+// scaleImage resizes with four samples per pixel, which softens what plain
+// skipping would alias.
+func scaleImage(img image.Image, w, h int) image.Image {
+	b := img.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var r, g, bl, a uint32
+			for _, o := range [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}} {
+				sx := b.Min.X + int((float64(x)+o[0])*float64(sw)/float64(w))
+				sy := b.Min.Y + int((float64(y)+o[1])*float64(sh)/float64(h))
+				pr, pg, pb, pa := img.At(min(sx, b.Max.X-1), min(sy, b.Max.Y-1)).RGBA()
+				r, g, bl, a = r+pr, g+pg, bl+pb, a+pa
+			}
+			dst.SetRGBA(x, y, color.RGBA{R: uint8(r >> 10), G: uint8(g >> 10), B: uint8(bl >> 10), A: uint8(a >> 10)})
+		}
+	}
+	return dst
+}
+
+// ScreenOptions bounds a screenshot a client asks for.
+type ScreenOptions struct {
+	MaxWidth  int
+	MaxHeight int
+	MaxBytes  int
+	Format    string
+	Quality   int
+	Timeout   time.Duration
+}
+
+// ScreenInfo is the header of a screenshot answer.
+type ScreenInfo struct {
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Bytes  int    `json:"bytes"`
+	Format string `json:"format,omitempty"`
+}
+
+// RequestScreen asks for a screenshot over an open screen.v1 stream and reads
+// the whole answer.
+func RequestScreen(ctx context.Context, s stream.Stream, opts ScreenOptions) (ScreenInfo, []byte, error) {
+	req := screenRequest{
+		MaxWidth:  opts.MaxWidth,
+		MaxHeight: opts.MaxHeight,
+		MaxBytes:  opts.MaxBytes,
+		Format:    opts.Format,
+		Quality:   opts.Quality,
+	}
+	if opts.Timeout > 0 {
+		req.TimeoutMs = int(opts.Timeout / time.Millisecond)
+	}
+	if err := json.NewEncoder(s).Encode(req); err != nil {
+		return ScreenInfo{}, nil, fmt.Errorf("screen: send request: %w", err)
+	}
+	br := bufio.NewReaderSize(s, 64<<10)
+	line, err := br.ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return ScreenInfo{}, nil, fmt.Errorf("screen: read answer: %w", err)
+	}
+	var head screenHeader
+	if err := json.Unmarshal(line, &head); err != nil {
+		return ScreenInfo{}, nil, fmt.Errorf("screen: decode answer: %w", err)
+	}
+	if head.Error != "" {
+		return ScreenInfo{}, nil, errors.New(head.Error)
+	}
+	if head.Bytes < 0 || head.Bytes > MaxScreenBytes {
+		return ScreenInfo{}, nil, fmt.Errorf("screen: the answer claims %d bytes", head.Bytes)
+	}
+	data := make([]byte, head.Bytes)
+	if _, err := io.ReadFull(br, data); err != nil {
+		return ScreenInfo{}, nil, fmt.Errorf("screen: read picture: %w", err)
+	}
+	return ScreenInfo{Width: head.Width, Height: head.Height, Bytes: head.Bytes, Format: head.Format}, data, nil
+}
+
 // CaptureScreen is the platform capture the daemon passes to ScreenHandler.
-func CaptureScreen() ([]byte, error) { return desktop.Capture() }
+func CaptureScreen(context.Context) ([]byte, error) { return desktop.Capture() }
+
+// --- opening streams to another device --------------------------------------
+
+// OpenStream opens a stream service on a paired device named by query.
+func (c *Core) OpenStream(ctx context.Context, query, service string) (stream.Stream, error) {
+	c.mu.Lock()
+	id, err := c.find(query)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	d := c.devices[id]
+	if d == nil || d.link == nil {
+		c.mu.Unlock()
+		return nil, errors.New("device is not connected")
+	}
+	if !c.trust.Matches(id, d.link.Cert.Raw) {
+		c.mu.Unlock()
+		return nil, errors.New("device is not paired")
+	}
+	m := d.mux
+	c.mu.Unlock()
+	if m == nil {
+		return nil, fmt.Errorf("streams are not available on %s", query)
+	}
+	return m.Open(ctx, stream.OpenOptions{Service: service})
+}
+
+// streamOpener opens services of one device; it satisfies the mux interface
+// the compute client expects.
+type streamOpener struct {
+	core   *Core
+	device string
+}
+
+// StreamOpener returns an opener for the device named by query.
+func (c *Core) StreamOpener(query string) streamOpener {
+	return streamOpener{core: c, device: query}
+}
+
+func (o streamOpener) Open(ctx context.Context, opts stream.OpenOptions) (stream.Stream, error) {
+	return o.core.OpenStream(ctx, o.device, opts.Service)
+}

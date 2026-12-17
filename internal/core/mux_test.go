@@ -365,15 +365,18 @@ func TestStreamScreenLimits(t *testing.T) {
 	cases := []struct {
 		name      string
 		authorize error
-		capture   func() ([]byte, error)
+		capture   func(context.Context) ([]byte, error)
 		request   string
 		wantError bool
+		wantW     int
+		wantH     int
 	}{
-		{name: "fits", capture: func() ([]byte, error) { return tinyPNG(t, 8, 4), nil }, request: `{"maxWidth":64,"maxHeight":64}`},
-		{name: "resolution", capture: func() ([]byte, error) { return tinyPNG(t, 32, 4), nil }, request: `{"maxWidth":16}`, wantError: true},
-		{name: "bytes", capture: func() ([]byte, error) { return tinyPNG(t, 8, 4), nil }, request: `{"maxBytes":8}`, wantError: true},
-		{name: "denied", authorize: errors.New("no"), capture: func() ([]byte, error) { return tinyPNG(t, 8, 4), nil }, wantError: true},
-		{name: "capture fails", capture: func() ([]byte, error) { return nil, errors.New("no display") }, wantError: true},
+		{name: "fits", capture: func(context.Context) ([]byte, error) { return tinyPNG(t, 8, 4), nil }, request: `{"maxWidth":64,"maxHeight":64}`, wantW: 8, wantH: 4},
+		{name: "scales down", capture: func(context.Context) ([]byte, error) { return tinyPNG(t, 32, 8), nil }, request: `{"maxWidth":16,"format":"png"}`, wantW: 16, wantH: 4},
+		{name: "bytes", capture: func(context.Context) ([]byte, error) { return tinyPNG(t, 8, 4), nil }, request: `{"maxBytes":8}`, wantError: true},
+		{name: "denied", authorize: errors.New("no"), capture: func(context.Context) ([]byte, error) { return tinyPNG(t, 8, 4), nil }, wantError: true},
+		{name: "capture fails", capture: func(context.Context) ([]byte, error) { return nil, errors.New("no display") }, wantError: true},
+		{name: "times out", capture: func(ctx context.Context) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }, request: `{"timeoutMs":1}`, wantError: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -412,9 +415,74 @@ func TestStreamScreenLimits(t *testing.T) {
 			if _, err := io.ReadFull(br, data); err != nil {
 				t.Fatal(err)
 			}
-			if head.Width != 8 || head.Height != 4 || len(data) == 0 {
+			if head.Width != 8 && tc.name != "scales down" || head.Height != 4 && tc.name != "scales down" || len(data) == 0 {
 				t.Fatalf("header = %+v, %d bytes", head, len(data))
 			}
+			if tc.name == "scales down" && (head.Width != 16 || head.Height != 4) {
+				t.Fatalf("header = %+v, want 16x4", head)
+			}
 		})
+	}
+}
+
+// The default request asks for 1600 pixels of width and JPEG.
+func TestEncodeScreenDefaults(t *testing.T) {
+	raw := tinyPNG(t, 2000, 1000)
+	data, w, h, err := EncodeScreen(raw, screenWidth(0), clampScreenLimit(0, MaxScreenHeight), MaxScreenBytes, screenFormat(""), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w != 1600 || h != 800 || cfg.Width != 1600 || cfg.Height != 800 {
+		t.Fatalf("picture = %dx%d (config %dx%d), want 1600x800", w, h, cfg.Width, cfg.Height)
+	}
+	if format != "jpeg" {
+		t.Fatalf("format = %q, want jpeg", format)
+	}
+}
+
+// A small PNG asked back as PNG is not re-encoded.
+func TestEncodeScreenKeepsSmallPNG(t *testing.T) {
+	raw := tinyPNG(t, 8, 4)
+	data, w, h, err := EncodeScreen(raw, 64, 64, MaxScreenBytes, "png", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w != 8 || h != 4 || !bytes.Equal(data, raw) {
+		t.Fatalf("picture = %dx%d, %d bytes; want the original", w, h, len(data))
+	}
+}
+
+func TestOpenStream(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+	b.SetStreamServices(&StreamServices{Screen: func(protocol.Identity) stream.ServiceHandler {
+		return ScreenHandler(nil, func(context.Context) ([]byte, error) { return tinyPNG(t, 16, 8), nil })
+	}})
+	defer b.SetStreamServices(nil)
+	connectCores(t, a, b)
+	muxOf(t, a, b.Self().DeviceID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := a.OpenStream(ctx, b.Self().DeviceID, screenService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	info, data, err := RequestScreen(ctx, s, ScreenOptions{Format: "png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Width != 16 || info.Height != 8 || info.Format != "png" || len(data) == 0 {
+		t.Fatalf("answer = %+v, %d bytes", info, len(data))
+	}
+
+	if _, err := a.OpenStream(ctx, "no-such-device", screenService); err == nil {
+		t.Fatal("opening a stream to an unknown device succeeded")
 	}
 }
