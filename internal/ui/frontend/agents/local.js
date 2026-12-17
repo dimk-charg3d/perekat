@@ -98,6 +98,7 @@ async function localPreview(device) {
   if (!img) return;
   if (!r.ok || !r.value) {
     img.hidden = true;
+    if (r.error) toast(r.error, true);
     return;
   }
   let url = r.value;
