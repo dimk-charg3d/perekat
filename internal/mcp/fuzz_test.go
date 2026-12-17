@@ -300,6 +300,9 @@ func FuzzMCPJSONRPC(f *testing.F) {
 	// Giant values and invalid UTF-8 are ordinary fuzz inputs too.
 	f.Add([]byte(`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"perekat_notify_send","arguments":{"title":"` + strings.Repeat("x", 4096) + `","body":"` + strings.Repeat("\xff", 64) + `"}}}`))
 	f.Add([]byte(strings.Repeat(`{"method":"tools/call","params":{"arguments":`, 64)))
+	// Deep nesting must be refused by the decoder, not overflow the stack.
+	f.Add([]byte(strings.Repeat("[", 100000)))
+	f.Add([]byte(strings.Repeat(`{"a":`, 20000) + "1" + strings.Repeat("}", 20000)))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
