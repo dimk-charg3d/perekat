@@ -28,6 +28,34 @@ import (
 // DefaultTimeout bounds one adb command when the caller sets none.
 const DefaultTimeout = 20 * time.Second
 
+// MaxOutput bounds what one adb command may print. A screenshot or a UI dump
+// comes from the device, so a broken or hostile one must not exhaust memory.
+const MaxOutput = 64 << 20
+
+// errOutputTooLarge stops a command that prints more than its limit.
+var errOutputTooLarge = errors.New("output too large")
+
+// limitedBuffer keeps at most max bytes and remembers that it had to stop.
+// Returning an error makes the copying goroutine close the pipe, so the
+// command is not left writing into nothing.
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+	err error
+}
+
+func (w *limitedBuffer) Write(p []byte) (int, error) {
+	left := w.max - w.buf.Len()
+	if left < len(p) {
+		if left > 0 {
+			w.buf.Write(p[:left])
+		}
+		w.err = errOutputTooLarge
+		return len(p), errOutputTooLarge
+	}
+	return w.buf.Write(p)
+}
+
 // EnvPath overrides where adb is looked up, for a build or a test that ships
 // its own.
 const EnvPath = "PEREKAT_ADB"
@@ -59,6 +87,16 @@ type Client struct {
 	// Timeout bounds one command; zero uses DefaultTimeout and a negative
 	// value leaves the bound to the caller's context.
 	Timeout time.Duration
+	// OutputLimit bounds what one command may print; zero uses MaxOutput.
+	OutputLimit int
+}
+
+// outputLimit is the number of bytes one command may print.
+func (c *Client) outputLimit() int {
+	if c.OutputLimit <= 0 {
+		return MaxOutput
+	}
+	return c.OutputLimit
 }
 
 // New returns a client for the adb found on this machine.
@@ -138,24 +176,26 @@ func checkSerial(serial string) error {
 	return nil
 }
 
-// command prepares one adb invocation for a device.
-func (c *Client) command(ctx context.Context, serial string, args ...string) (*exec.Cmd, context.CancelFunc, error) {
+// command prepares one adb invocation for a device. It also returns the
+// context the command runs under, so a caller can tell its own timeout from a
+// failure of the device.
+func (c *Client) command(ctx context.Context, serial string, args ...string) (*exec.Cmd, context.Context, context.CancelFunc, error) {
 	if err := checkSerial(serial); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	path := c.Path
 	if path == "" {
 		var err error
 		if path, err = Locate(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
-	ctx, cancel := c.withTimeout(ctx)
+	runCtx, cancel := c.withTimeout(ctx)
 	argv := append([]string{"-s", serial}, args...)
-	cmd := exec.CommandContext(ctx, path, argv...)
+	cmd := exec.CommandContext(runCtx, path, argv...)
 	// A killed adb may leave a child holding the pipe; do not wait for it.
 	cmd.WaitDelay = time.Second
-	return cmd, cancel, nil
+	return cmd, runCtx, cancel, nil
 }
 
 // global prepares an adb invocation that is not tied to a device.
@@ -173,14 +213,19 @@ func (c *Client) global(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.WaitDelay = time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out := &limitedBuffer{max: c.outputLimit()}
+	cmd.Stdout = out
+	err := cmd.Run()
+	if out.err != nil {
+		return nil, fmt.Errorf("adb %s: the output is larger than %d bytes", strings.Join(args, " "), out.max)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("adb %s: %w", strings.Join(args, " "), ctx.Err())
 		}
 		return nil, fmt.Errorf("adb %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return out, nil
+	return out.buf.Bytes(), nil
 }
 
 // withTimeout applies the client's timeout unless the caller already set a
@@ -201,17 +246,24 @@ func (c *Client) withTimeout(ctx context.Context) (context.Context, context.Canc
 
 // run executes an adb command on a device and returns its standard output.
 func (c *Client) run(ctx context.Context, serial string, args ...string) ([]byte, error) {
-	cmd, cancel, err := c.command(ctx, serial, args...)
+	cmd, runCtx, cancel, err := c.command(ctx, serial, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer cancel()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out := &limitedBuffer{max: c.outputLimit()}
+	cmd.Stdout = out
+	err = cmd.Run()
+	if out.err != nil {
+		return nil, fmt.Errorf("adb %s on %s: the output is larger than %d bytes", args[0], serial, out.max)
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("adb %s: %w", args[0], ctx.Err())
+		// A deadline that the client itself set is reported as such, not as
+		// a killed process, which looks like the device dying.
+		if runCtx.Err() != nil {
+			return nil, fmt.Errorf("adb %s on %s: %w", args[0], serial, runCtx.Err())
 		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
@@ -219,7 +271,7 @@ func (c *Client) run(ctx context.Context, serial string, args ...string) ([]byte
 		}
 		return nil, fmt.Errorf("adb %s on %s: %s", args[0], serial, msg)
 	}
-	return out, nil
+	return out.buf.Bytes(), nil
 }
 
 // CaptureOptions bounds a screenshot.

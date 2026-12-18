@@ -3,6 +3,7 @@ package phone
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/charg3d/perekat/internal/core"
+	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/feature"
 	"github.com/charg3d/perekat/internal/phonehost"
 )
@@ -56,6 +58,67 @@ func TestBridgeScreenError(t *testing.T) {
 	post(t, bridgeRoutes(), "/host/screen?error=no%20consent", "")
 	if err := <-got; err == nil || err.Error() != "no consent" {
 		t.Fatalf("Screen() error = %v", err)
+	}
+}
+
+// failingReader stands for a body that ends in an error, as a dropped
+// connection does.
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestBridgeScreenReadError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	got := make(chan error, 1)
+	go func() {
+		_, err := phonehost.Screen(ctx)
+		got <- err
+	}()
+	phonehost.Next(ctx)
+	rec := httptest.NewRecorder()
+	bridgeRoutes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/host/screen", failingReader{}))
+	if err := <-got; err == nil || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("Screen() error = %v", err)
+	}
+}
+
+func TestBridgeRejectsWrongMethod(t *testing.T) {
+	rec := httptest.NewRecorder()
+	bridgeRoutes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/host/screen", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405", rec.Code)
+	}
+}
+
+func TestBridgeAccessibilityIgnoresBadJSON(t *testing.T) {
+	phonehost.SetAccessibility(true)
+	t.Cleanup(func() { phonehost.SetAccessibility(false) })
+	post(t, bridgeRoutes(), "/host/accessibility", "not json")
+	if !phonehost.Accessibility() {
+		t.Fatal("a malformed report changed the state")
+	}
+}
+
+// Addresses the application reports are parsed leniently: a bad entry is
+// dropped, never a reason to fail.
+func TestSetNetworks(t *testing.T) {
+	t.Cleanup(func() { discovery.SetLocalNets(nil) })
+	SetNetworks([]string{"192.168.1.10/24", "garbage", "10.0.0.5/32", "", "::1/128"})
+	ips := discovery.LocalIPs()
+	want := map[string]bool{"192.168.1.10": false, "10.0.0.5": false}
+	for _, ip := range ips {
+		if _, ok := want[ip.String()]; ok {
+			want[ip.String()] = true
+		}
+	}
+	for ip, seen := range want {
+		if !seen {
+			t.Fatalf("%s is missing from %v", ip, ips)
+		}
+	}
+	if len(ips) != 2 {
+		t.Fatalf("addresses = %v", ips)
 	}
 }
 

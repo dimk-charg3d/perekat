@@ -77,14 +77,37 @@ public class CoreService extends Service {
     static volatile String url;
     /** Why the daemon could not start, if it could not. */
     static volatile String error;
+    /** Guards the address below, so base and token always belong together. */
+    private static final Object addressLock = new Object();
     private static volatile String base;
     private static volatile String token;
 
-    private Process daemon;
+    private volatile Process daemon;
     private WifiManager.MulticastLock multicast;
     private volatile boolean running = true;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private int nextNotification = 100;
+    private final java.util.concurrent.atomic.AtomicInteger nextNotification =
+            new java.util.concurrent.atomic.AtomicInteger(100);
+
+    /** Records where the daemon listens. token comes before base, which says it is ready. */
+    private static void setAddress(String address) {
+        String one = address.substring(0, address.indexOf('#'));
+        String key = address.substring(address.indexOf('#') + 1);
+        synchronized (addressLock) {
+            token = key;
+            base = one;
+            url = address;
+        }
+    }
+
+    /** Forgets the address of a daemon that is gone. */
+    private static void clearAddress() {
+        synchronized (addressLock) {
+            base = null;
+            token = null;
+            url = null;
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -103,9 +126,15 @@ public class CoreService extends Service {
             startForeground(1, statusNotification(null));
         }
 
-        WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        multicast = wifi.createMulticastLock("perekat");
-        multicast.acquire();
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            multicast = wifi.createMulticastLock("perekat");
+            multicast.acquire();
+        } catch (Exception e) {
+            // Without it peers on the local network are not found by
+            // broadcast, but the rest, such as the relay, still works.
+            Log.w(TAG, "multicast", e);
+        }
 
         new Thread(this::runDaemon, "daemon").start();
     }
@@ -128,7 +157,7 @@ public class CoreService extends Service {
         String text = work.getStringExtra("text");
         List<Uri> files = work.getParcelableArrayListExtra("files");
         NotificationManager manager = getSystemService(NotificationManager.class);
-        int id = nextNotification++;
+        int id = nextNotification.getAndIncrement();
         Notification.Builder progress = new Notification.Builder(this, CHANNEL_SERVICE)
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentTitle(getString(R.string.share_sending, label))
@@ -239,7 +268,7 @@ public class CoreService extends Service {
         } catch (Exception ignored) {
             // It was never registered: the daemon did not start.
         }
-        url = null;
+        clearAddress();
         super.onDestroy();
     }
 
@@ -275,11 +304,11 @@ public class CoreService extends Service {
             String address = out.readLine();
             if (address == null || !address.contains("/#")) {
                 error = "the daemon did not start";
+                daemon.destroy();
                 return;
             }
-            base = address.substring(0, address.indexOf('#'));
-            token = address.substring(address.indexOf('#') + 1);
-            url = address;
+            error = null;
+            setAddress(address);
 
             new Thread(this::serveDaemon, "host").start();
             new Thread(this::reportBattery, "battery").start();
@@ -288,6 +317,8 @@ public class CoreService extends Service {
             getSystemService(ConnectivityManager.class).registerNetworkCallback(
                     new NetworkRequest.Builder().build(), networks);
             int code = daemon.waitFor();
+            // A dead daemon must not look alive to the page or to waitReady.
+            clearAddress();
             if (running) error = "the daemon stopped (code " + code + ")";
         } catch (Exception e) {
             Log.e(TAG, "daemon", e);
@@ -368,7 +399,7 @@ public class CoreService extends Service {
                                 .setPrimaryClip(ClipData.newPlainText("Перекат", text)));
                         break;
                     case "notify":
-                        getSystemService(NotificationManager.class).notify(nextNotification++,
+                        getSystemService(NotificationManager.class).notify(nextNotification.getAndIncrement(),
                                 new Notification.Builder(this, CHANNEL_EVENTS)
                                         .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
                                         .setContentTitle(event.optString("title"))
@@ -519,7 +550,7 @@ public class CoreService extends Service {
 
     /** Shows a short note about something that could not be done. */
     private void tell(String text) {
-        getSystemService(NotificationManager.class).notify(nextNotification++,
+        getSystemService(NotificationManager.class).notify(nextNotification.getAndIncrement(),
                 new Notification.Builder(this, CHANNEL_EVENTS)
                         .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
                         .setContentTitle(getString(R.string.app_name))
@@ -685,9 +716,17 @@ public class CoreService extends Service {
 
     /** Starts a call to the daemon's local API. */
     static HttpURLConnection open(String method, String path) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(base + "api/" + path).openConnection();
+        // Read the pair together: a restart changes the token, and half of
+        // an old address would be refused.
+        String address, key;
+        synchronized (addressLock) {
+            address = base;
+            key = token;
+        }
+        if (address == null || key == null) throw new Exception("the daemon is not running");
+        HttpURLConnection connection = (HttpURLConnection) new URL(address + "api/" + path).openConnection();
         connection.setRequestMethod(method);
-        connection.setRequestProperty("X-Perekat-Token", token);
+        connection.setRequestProperty("X-Perekat-Token", key);
         connection.setConnectTimeout(5000);
         return connection;
     }

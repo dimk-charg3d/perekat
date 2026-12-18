@@ -65,7 +65,11 @@ func (g *gestureInjector) Inject(e Event) error {
 	case e.Key != "":
 		g.key(e.Key)
 	case e.Code != 0:
-		g.code(e.Code)
+		// A shared keyboard sends a key down and a key up; acting on both
+		// would press the key twice.
+		if e.Pressed {
+			g.code(e.Code)
+		}
 	case e.Wheel != 0 || e.Scroll != 0:
 		amount := e.Wheel
 		if amount == 0 {

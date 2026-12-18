@@ -16,6 +16,8 @@ public class ScreenPermissionActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // A recreated activity must not open a second dialog.
+        if (state != null) return;
         MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         startActivityForResult(manager.createScreenCaptureIntent(), ASK);
     }

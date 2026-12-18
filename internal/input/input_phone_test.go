@@ -77,6 +77,17 @@ func TestInjectWithoutAccessibility(t *testing.T) {
 	}
 }
 
+// A key is acted on once: the release of a shared keyboard must not press
+// it again.
+func TestInjectKeyOnce(t *testing.T) {
+	g, sent := recorder(t)
+	g.Inject(Event{Code: 1, Pressed: true})
+	g.Inject(Event{Code: 1, Pressed: false})
+	if len(*sent) != 1 || (*sent)[0].Kind != "back" {
+		t.Fatalf("gestures = %+v", *sent)
+	}
+}
+
 func TestWheelScrolls(t *testing.T) {
 	g, sent := recorder(t)
 	g.Inject(Event{Wheel: 2})

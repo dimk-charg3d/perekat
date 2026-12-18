@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -72,6 +73,13 @@ func TestLocateRejectsMissingEnvPath(t *testing.T) {
 	t.Setenv(EnvPath, filepath.Join(t.TempDir(), "nope"))
 	if _, err := Locate(); err == nil {
 		t.Fatal("a missing adb was accepted")
+	}
+}
+
+func TestLocateRejectsDirectory(t *testing.T) {
+	t.Setenv(EnvPath, t.TempDir())
+	if _, err := Locate(); err == nil {
+		t.Fatal("a directory was accepted as adb")
 	}
 }
 
@@ -190,6 +198,118 @@ func TestTimeoutStopsCommand(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("the command ran %s after its timeout", elapsed)
+	}
+}
+
+// A timeout the client set is reported as a deadline, not as a killed
+// process, which would look like the device crashing.
+func TestTimeoutIsReportedAsDeadline(t *testing.T) {
+	c := fakeADB(t, "sleep 5\n")
+	c.Timeout = 50 * time.Millisecond
+	_, err := c.Capture(context.Background(), "abc", CaptureOptions{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want a deadline", err)
+	}
+}
+
+func TestCallerCancelIsReported(t *testing.T) {
+	c := fakeADB(t, "sleep 5\n")
+	c.Timeout = -1 // the caller's context is the only bound
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	defer cancel()
+	start := time.Now()
+	_, err := c.Capture(ctx, "abc", CaptureOptions{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want a cancellation", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("the command ran %s after it was cancelled", elapsed)
+	}
+}
+
+// A child of a killed adb that holds the pipe must not hold the call.
+func TestWaitDelayReleasesPipe(t *testing.T) {
+	c := fakeADB(t, "sleep 5 &\nwait\n")
+	c.Timeout = 50 * time.Millisecond
+	start := time.Now()
+	if _, err := c.Capture(context.Background(), "abc", CaptureOptions{}); err == nil {
+		t.Fatal("a hanging adb succeeded")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("the pipe of a killed adb was held for %s", elapsed)
+	}
+}
+
+// The cable is pulled while a command runs: the device's reason is kept.
+func TestDeviceGoneMidCommand(t *testing.T) {
+	c := fakeADB(t, `printf '\x89PNG'
+echo 'error: device offline' >&2
+exit 1
+`)
+	_, err := c.Capture(context.Background(), "abc", CaptureOptions{})
+	if err == nil || !strings.Contains(err.Error(), "device offline") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// An unauthorized device answers with a permission error, which must reach
+// the person instead of being swallowed.
+func TestPermissionDeniedIsReported(t *testing.T) {
+	c := fakeADB(t, `echo 'error: insufficient permissions for device: user in plugdev group' >&2
+exit 1
+`)
+	err := c.Tap(context.Background(), "abc", 1, 2)
+	if err == nil || !strings.Contains(err.Error(), "insufficient permissions") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestListNoDevices(t *testing.T) {
+	c := fakeADB(t, "echo 'List of devices attached'\n")
+	devices, err := c.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 0 {
+		t.Fatalf("devices = %+v", devices)
+	}
+}
+
+// A client keeps nothing between calls: after the server was unreachable it
+// works again once it answers.
+func TestListRecoversAfterFailure(t *testing.T) {
+	c := fakeADB(t, `n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0)
+n=$((n+1))
+echo $n > "$FAKE_DIR/n"
+if [ "$n" -eq 1 ]; then
+  echo 'error: could not install *smartsocket* listener' >&2
+  exit 1
+fi
+cat <<'EOF'
+List of devices attached
+R58M123456B	device product:beyond1 model:SM_G973F device:beyond1 transport_id:1
+EOF
+`)
+	if _, err := c.List(context.Background()); err == nil {
+		t.Fatal("a failing adb was accepted")
+	}
+	devices, err := c.List(context.Background())
+	if err != nil || len(devices) != 1 || devices[0].Serial != "R58M123456B" {
+		t.Fatalf("devices = %+v, %v", devices, err)
+	}
+}
+
+// What a device prints is bounded, so a broken one cannot exhaust memory.
+func TestOutputIsBounded(t *testing.T) {
+	c := fakeADB(t, "head -c 100000 /dev/zero\n")
+	c.OutputLimit = 1024
+	_, err := c.Capture(context.Background(), "abc", CaptureOptions{})
+	if err == nil || !strings.Contains(err.Error(), "larger than 1024") {
+		t.Fatalf("error = %v", err)
 	}
 }
 

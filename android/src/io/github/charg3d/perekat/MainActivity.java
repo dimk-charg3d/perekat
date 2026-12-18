@@ -30,6 +30,7 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private ValueCallback<Uri[]> picker;
+    private boolean stopped;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ClipboardManager.OnPrimaryClipChangedListener copied = this::shareClipboard;
 
@@ -95,6 +96,7 @@ public class MainActivity extends Activity {
 
     /** Loads the interface as soon as the daemon reports where it is. */
     private void openWhenReady() {
+        if (stopped) return;
         String url = CoreService.url;
         if (url != null) {
             // A shortcut may ask for a page other than the first one.
@@ -168,7 +170,19 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // Nothing may keep this screen, its web view or its waiting file
+        // picker alive after it is gone.
+        stopped = true;
+        main.removeCallbacksAndMessages(null);
+        if (picker != null) {
+            picker.onReceiveValue(null);
+            picker = null;
+        }
         getSystemService(ClipboardManager.class).removePrimaryClipChangedListener(copied);
+        if (web != null) {
+            web.destroy();
+            web = null;
+        }
         super.onDestroy();
     }
 

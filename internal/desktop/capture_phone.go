@@ -23,6 +23,10 @@ const captureMaxWidth = 1600
 // first one may wait for the user to allow screen capture.
 const captureTimeout = 20 * time.Second
 
+// captureMaxPixels refuses to decode a frame larger than this: a broken frame
+// must not exhaust the daemon's memory before it is shrunk.
+const captureMaxPixels = 40 << 20
+
 // Capture takes one frame of the phone's screen as PNG. The application
 // captures it on request through MediaProjection; nothing runs in between.
 func Capture() ([]byte, error) {
@@ -31,6 +35,13 @@ func Capture() ([]byte, error) {
 	raw, err := phonehost.Screen(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("phone screen: %w", err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("decode frame header: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > captureMaxPixels {
+		return nil, fmt.Errorf("the frame is %dx%d, too large to decode", cfg.Width, cfg.Height)
 	}
 	img, format, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {

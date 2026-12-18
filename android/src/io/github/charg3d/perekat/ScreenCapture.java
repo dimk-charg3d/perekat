@@ -11,6 +11,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -20,12 +21,14 @@ import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Takes single frames of the screen with MediaProjection, only when the daemon
- * asks for one. The projection itself is kept after the user allows it once,
- * but the virtual display lives for a single frame, so nothing records in the
- * background and the battery is not drained.
+ * asks for one. From Android 14 a projection may be used for one capture
+ * session only, so every frame asks again there; older versions keep the
+ * projection once the user allowed it. Either way the virtual display lives
+ * for a single frame, so nothing records in the background.
  */
 final class ScreenCapture {
     private static final String TAG = "Perekat";
@@ -34,8 +37,15 @@ final class ScreenCapture {
     private static MediaProjection projection;
     private static Intent consentData;
     private static boolean asking;
+    /** One capture at a time: two frames would mean two consent dialogs. */
+    private static final AtomicBoolean busy = new AtomicBoolean();
 
     private ScreenCapture() {}
+
+    /** From Android 14 one consent and one projection serve one capture. */
+    private static boolean singleUse() {
+        return Build.VERSION.SDK_INT >= 34;
+    }
 
     /** Receives the answer of the system's consent dialog. */
     static void onConsent(int result, Intent data) {
@@ -48,6 +58,7 @@ final class ScreenCapture {
 
     /** Whether the user already allowed capture in this process. */
     static boolean hasConsent() {
+        if (singleUse()) return false;
         synchronized (lock) {
             return projection != null || consentData != null;
         }
@@ -68,7 +79,13 @@ final class ScreenCapture {
             long end = SystemClock.uptimeMillis() + millis;
             while (asking) {
                 long left = end - SystemClock.uptimeMillis();
-                if (left <= 0) break;
+                if (left <= 0) {
+                    // Nobody answered: let the next request ask again instead
+                    // of waiting forever on a dialog that is gone.
+                    asking = false;
+                    lock.notifyAll();
+                    break;
+                }
                 try {
                     lock.wait(left);
                 } catch (InterruptedException e) {
@@ -80,10 +97,11 @@ final class ScreenCapture {
         }
     }
 
-    /** Returns the projection, asking for consent the first time. */
+    /** Returns a projection to capture with, asking for consent when needed. */
     private static MediaProjection projection(Context context) throws Exception {
+        boolean single = singleUse();
         synchronized (lock) {
-            if (projection != null) return projection;
+            if (!single && projection != null) return projection;
         }
         Intent data = consent(context, 12_000);
         if (data == null) throw new Exception(context.getString(R.string.screen_denied));
@@ -91,83 +109,138 @@ final class ScreenCapture {
         // projection is taken.
         if (context instanceof CoreService) ((CoreService) context).promoteProjection();
         MediaProjectionManager manager = (MediaProjectionManager) context.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        MediaProjection made = manager.getMediaProjection(Activity.RESULT_OK, data);
-        if (made == null) throw new Exception(context.getString(R.string.screen_denied));
-        made.registerCallback(new MediaProjection.Callback() {
-            @Override
-            public void onStop() {
-                synchronized (lock) {
-                    projection = null;
-                    consentData = null;
-                }
-            }
-        }, new Handler(Looper.getMainLooper()));
         synchronized (lock) {
-            projection = made;
+            consentData = null; // one consent makes one projection
+        }
+        final MediaProjection made = manager.getMediaProjection(Activity.RESULT_OK, data);
+        if (made == null) throw new Exception(context.getString(R.string.screen_denied));
+        try {
+            made.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    synchronized (lock) {
+                        if (projection == made) projection = null;
+                        consentData = null;
+                        lock.notifyAll();
+                    }
+                }
+            }, new Handler(Looper.getMainLooper()));
+        } catch (RuntimeException e) {
+            // The projection was stopped before it could be used.
+            made.stop();
+            throw e;
+        }
+        synchronized (lock) {
+            if (!single) projection = made;
         }
         return made;
     }
 
+    /** Ends a projection that may not be used again. */
+    private static void finish(MediaProjection made) {
+        if (made == null || !singleUse()) return;
+        try {
+            made.stop();
+        } catch (Exception ignored) {
+            // It had stopped already.
+        }
+    }
+
     /** Captures one frame and sends it to the daemon as JPEG. */
     static void capture(Context context) {
-        try {
-            MediaProjection projection = projection(context);
-            DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-            int width = metrics.widthPixels;
-            int height = metrics.heightPixels;
-            int density = metrics.densityDpi;
-
-            ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
-            HandlerThread thread = new HandlerThread("capture");
-            thread.start();
-            Handler handler = new Handler(thread.getLooper());
-            final VirtualDisplay[] display = new VirtualDisplay[1];
-            reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
-                @Override
-                public void onImageAvailable(ImageReader source) {
-                    byte[] jpeg = null;
-                    String error = null;
-                    try (Image image = source.acquireLatestImage()) {
-                        if (image == null) {
-                            error = context.getString(R.string.screen_empty);
-                        } else {
-                            jpeg = toJPEG(image, width, height);
-                        }
-                    } catch (Exception e) {
-                        Log.w(TAG, "capture frame", e);
-                        error = String.valueOf(e.getMessage());
-                    }
-                    source.close();
-                    if (display[0] != null) {
-                        display[0].release();
-                        display[0] = null;
-                    }
-                    thread.quitSafely();
-                    if (jpeg != null) post("host/screen", jpeg, null);
-                    else post("host/screen", null, error == null ? context.getString(R.string.screen_empty) : error);
-                }
-            }, handler);
-            try {
-                display[0] = projection.createVirtualDisplay("perekat", width, height, density,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
-            } catch (Exception e) {
-                reader.close();
-                thread.quitSafely();
-                throw e;
-            }
-            // A display that never produces a frame must not hold the reader
-            // and its thread forever.
-            handler.postDelayed(() -> {
-                if (display[0] == null) return;
-                display[0].release();
-                display[0] = null;
-                reader.close();
-                thread.quitSafely();
-            }, 10_000);
-        } catch (Exception e) {
-            Log.w(TAG, "capture", e);
-            post("host/screen", null, String.valueOf(e.getMessage()));
+        if (!busy.compareAndSet(false, true)) {
+            post("host/screen", null, context.getString(R.string.screen_busy));
+            return;
         }
+        try {
+            captureOne(context);
+        } catch (Throwable e) {
+            busy.set(false);
+            Log.w(TAG, "capture", e);
+            post("host/screen", null, message(e, context.getString(R.string.screen_empty)));
+        }
+    }
+
+    private static void captureOne(Context context) throws Exception {
+        final MediaProjection media = projection(context);
+        DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        final int width = metrics.widthPixels;
+        final int height = metrics.heightPixels;
+        int density = metrics.densityDpi;
+
+        final ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        HandlerThread thread = new HandlerThread("capture");
+        thread.start();
+        final Handler handler = new Handler(thread.getLooper());
+        final VirtualDisplay[] display = new VirtualDisplay[1];
+        final boolean[] finished = {false};
+        reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+            @Override
+            public void onImageAvailable(ImageReader source) {
+                if (finished[0]) return;
+                finished[0] = true;
+                byte[] jpeg = null;
+                String error = null;
+                try {
+                    Image image = source.acquireLatestImage();
+                    if (image == null) {
+                        error = context.getString(R.string.screen_empty);
+                    } else {
+                        try {
+                            jpeg = toJPEG(image, width, height);
+                        } finally {
+                            image.close();
+                        }
+                    }
+                } catch (Throwable e) {
+                    Log.w(TAG, "capture frame", e);
+                    error = message(e, context.getString(R.string.screen_empty));
+                } finally {
+                    // Whatever happened, the reader, the display and the
+                    // thread are given back, and the next capture may run.
+                    source.close();
+                    release(display);
+                    thread.quitSafely();
+                    busy.set(false);
+                    finish(media);
+                }
+                if (jpeg != null) post("host/screen", jpeg, null);
+                else post("host/screen", null, error);
+            }
+        }, handler);
+        try {
+            display[0] = projection.createVirtualDisplay("perekat", width, height, density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+            if (display[0] == null) throw new Exception(context.getString(R.string.screen_empty));
+        } catch (Exception e) {
+            reader.close();
+            thread.quitSafely();
+            throw e;
+        }
+        // A display that never produces a frame must not hold the reader and
+        // its thread forever.
+        handler.postDelayed(() -> {
+            if (finished[0]) return;
+            finished[0] = true;
+            release(display);
+            reader.close();
+            thread.quitSafely();
+            busy.set(false);
+            finish(media);
+            post("host/screen", null, context.getString(R.string.screen_empty));
+        }, 10_000);
+    }
+
+    private static void release(VirtualDisplay[] display) {
+        if (display[0] != null) {
+            display[0].release();
+            display[0] = null;
+        }
+    }
+
+    private static String message(Throwable e, String fallback) {
+        String text = e.getMessage();
+        return text == null || text.isEmpty() ? fallback : text;
     }
 
     /** Turns the RGBA frame into a JPEG, dropping the row padding. */
@@ -177,14 +250,22 @@ final class ScreenCapture {
         int pixelStride = plane.getPixelStride();
         int rowStride = plane.getRowStride();
         int rowPadding = rowStride - pixelStride * width;
-        Bitmap padded = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888);
-        padded.copyPixelsFromBuffer(buffer);
-        Bitmap frame = Bitmap.createBitmap(padded, 0, 0, width, height);
-        if (frame != padded) padded.recycle();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        frame.compress(Bitmap.CompressFormat.JPEG, 80, out);
-        frame.recycle();
-        return out.toByteArray();
+        Bitmap padded = null;
+        try {
+            padded = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888);
+            padded.copyPixelsFromBuffer(buffer);
+            Bitmap frame = Bitmap.createBitmap(padded, 0, 0, width, height);
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                frame.compress(Bitmap.CompressFormat.JPEG, 80, out);
+                return out.toByteArray();
+            } finally {
+                if (frame != padded) frame.recycle();
+            }
+        } finally {
+            // Also when a bitmap could not be made: what was made is freed.
+            if (padded != null) padded.recycle();
+        }
     }
 
     /** Sends a frame, or why there is none, to the daemon's host bridge. */

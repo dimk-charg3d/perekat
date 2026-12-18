@@ -31,6 +31,7 @@
     <string name="accessibility_off">Служба спец. возможностей Переката выключена</string>
     <string name="screen_denied">Захват экрана не разрешён: откройте Перекат и разрешите его</string>
     <string name="screen_empty">Экран не отдал кадр</string>
+    <string name="screen_busy">Предыдущий снимок экрана ещё не готов</string>
     <string name="screen_capturing">Снимаю экран по запросу</string>
     <string name="status_line">%1$d устройств · %2$d возможностей</string>
     <string name="status_lan">локальная сеть</string>

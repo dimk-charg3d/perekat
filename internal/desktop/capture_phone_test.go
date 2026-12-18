@@ -5,6 +5,8 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -83,5 +85,30 @@ func TestCaptureShrinksWideFrame(t *testing.T) {
 func TestCaptureRejectsGarbage(t *testing.T) {
 	if _, err := capture(t, []byte("not an image")); err == nil {
 		t.Fatal("Capture accepted garbage")
+	}
+}
+
+// hugePNGHeader is a valid PNG header that claims w x h pixels without
+// carrying them: decoding it would allocate the whole picture.
+func hugePNGHeader(w, h uint32) []byte {
+	var ihdr []byte
+	ihdr = binary.BigEndian.AppendUint32(ihdr, w)
+	ihdr = binary.BigEndian.AppendUint32(ihdr, h)
+	ihdr = append(ihdr, 8, 2, 0, 0, 0) // 8-bit RGB, no interlace
+	chunk := func(typ string, data []byte) []byte {
+		var b []byte
+		b = binary.BigEndian.AppendUint32(b, uint32(len(data)))
+		b = append(b, typ...)
+		b = append(b, data...)
+		return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(append([]byte(typ), data...)))
+	}
+	out := []byte("\x89PNG\r\n\x1a\n")
+	out = append(out, chunk("IHDR", ihdr)...)
+	return append(out, chunk("IEND", nil)...)
+}
+
+func TestCaptureRefusesHugeFrame(t *testing.T) {
+	if _, err := capture(t, hugePNGHeader(20000, 20000)); err == nil {
+		t.Fatal("a 400-megapixel frame was decoded")
 	}
 }

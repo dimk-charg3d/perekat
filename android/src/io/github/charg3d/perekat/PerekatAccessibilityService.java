@@ -102,11 +102,14 @@ public class PerekatAccessibilityService extends AccessibilityService {
         int height = metrics.heightPixels;
         switch (gesture.optString("kind")) {
             case "tap":
-                return tap((float) (gesture.optDouble("x") * width), (float) (gesture.optDouble("y") * height),
+                return tap(clamp((float) (gesture.optDouble("x") * width), width),
+                        clamp((float) (gesture.optDouble("y") * height), height),
                         gesture.optInt("duration", 40));
             case "swipe":
-                return swipe((float) (gesture.optDouble("x") * width), (float) (gesture.optDouble("y") * height),
-                        (float) (gesture.optDouble("x2") * width), (float) (gesture.optDouble("y2") * height),
+                return swipe(clamp((float) (gesture.optDouble("x") * width), width),
+                        clamp((float) (gesture.optDouble("y") * height), height),
+                        clamp((float) (gesture.optDouble("x2") * width), width),
+                        clamp((float) (gesture.optDouble("y2") * height), height),
                         gesture.optInt("duration", 250));
             case "text":
                 return type(gesture.optString("text"));
@@ -123,24 +126,25 @@ public class PerekatAccessibilityService extends AccessibilityService {
 
     private boolean tap(float x, float y, int duration) {
         Path path = new Path();
-        path.moveTo(clamp(x), clamp(y));
-        return dispatch(path, 0, Math.max(1, duration));
+        path.moveTo(x, y);
+        return dispatch(path, Math.max(1, duration));
     }
 
     private boolean swipe(float x1, float y1, float x2, float y2, int duration) {
         Path path = new Path();
-        path.moveTo(clamp(x1), clamp(y1));
-        path.lineTo(clamp(x2), clamp(y2));
-        return dispatch(path, 0, Math.max(1, duration));
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        return dispatch(path, Math.max(1, duration));
     }
 
-    private float clamp(float value) {
-        return Math.max(0, value);
+    /** Keeps a point on the screen: a gesture outside it does nothing. */
+    private static float clamp(float value, int size) {
+        return Math.max(0, Math.min(value, size - 1));
     }
 
-    private boolean dispatch(Path path, long start, long duration) {
+    private boolean dispatch(Path path, long duration) {
         GestureDescription stroke = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, start, duration))
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, Math.min(duration, 60_000)))
                 .build();
         return dispatchGesture(stroke, null, null);
     }
@@ -149,9 +153,13 @@ public class PerekatAccessibilityService extends AccessibilityService {
     private boolean type(String text) {
         AccessibilityNodeInfo focus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (focus == null) return false;
-        Bundle args = new Bundle();
-        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-        return focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        try {
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            return focus.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        } finally {
+            focus.recycle();
+        }
     }
 
     /** The screen in front as compact JSON, or null when nothing is shown. */
@@ -167,6 +175,10 @@ public class PerekatAccessibilityService extends AccessibilityService {
             return out;
         } catch (Exception e) {
             return null;
+        } finally {
+            // The tree holds copies of the framework's nodes; each one is
+            // returned to the pool when it is no longer needed.
+            root.recycle();
         }
     }
 
@@ -197,7 +209,11 @@ public class PerekatAccessibilityService extends AccessibilityService {
             for (int i = 0; i < info.getChildCount() && count[0] < MAX_NODES; i++) {
                 AccessibilityNodeInfo child = info.getChild(i);
                 if (child == null) continue;
-                children.put(node(child, depth + 1, count));
+                try {
+                    children.put(node(child, depth + 1, count));
+                } finally {
+                    child.recycle();
+                }
             }
             if (children.length() > 0) out.put("children", children);
         }
