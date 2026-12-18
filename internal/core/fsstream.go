@@ -1,9 +1,11 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/charg3d/perekat/internal/link"
@@ -36,15 +38,22 @@ func (c *Core) registerFSStream(l *link.Link, m *stream.Mux) error {
 // serveFSStream reads requests from a stream until the client closes its
 // write side, and answers each with one result.
 func (c *Core) serveFSStream(ctx context.Context, l *link.Link, s stream.Stream) error {
-	dec := json.NewDecoder(s)
+	br := bufio.NewReaderSize(s, 64<<10)
 	enc := json.NewEncoder(s)
 	for {
-		var req FSRequest
-		if err := dec.Decode(&req); err != nil {
-			if errors.Is(err, io.EOF) {
+		line, err := readStreamLine(br, maxStreamHeader)
+		if errors.Is(err, io.EOF) {
+			if len(line) == 0 {
 				return nil
 			}
+			return io.ErrUnexpectedEOF
+		}
+		if err != nil {
 			return err
+		}
+		var req FSRequest
+		if err := json.Unmarshal(line, &req); err != nil {
+			return fmt.Errorf("fs stream: decode request: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return err

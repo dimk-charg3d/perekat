@@ -436,10 +436,25 @@ func (s *Service) Purge(ctx context.Context, path string) error {
 	if err := s.MayChange(path); err != nil {
 		return err
 	}
+	if err := purgeTarget(path); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return Plain(os.RemoveAll(path))
+}
+
+// purgeTarget refuses a whole-tree delete that would take a file system root
+// or a mount point with it. os.RemoveAll on a mount point empties the mounted
+// file system before failing to remove the folder itself, so the policy alone
+// is not enough: even a Service that protects nothing must never do this.
+func purgeTarget(path string) error {
+	path = filepath.Clean(path)
+	if path == filepath.Dir(path) || isMountPoint(path) {
+		return ErrProtected
+	}
+	return nil
 }
 
 // entryOf describes one file.

@@ -105,3 +105,47 @@ func TestMoveToAndCopyTree(t *testing.T) {
 		t.Fatal("copying a missing path should fail")
 	}
 }
+
+// TestPurgeRefusesRootAndMountPoints checks the guard that no policy can
+// switch off: a whole-tree delete must never reach a file system root.
+//
+// The context is already canceled on purpose. If the guard ever goes away the
+// test fails on context.Canceled without os.RemoveAll ever running on "/".
+func TestPurgeRefusesRootAndMountPoints(t *testing.T) {
+	s := &Service{} // no Allow, no Protected: everything would be permitted
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, path := range []string{"/", "/..", "/../..", "//", "/tmp/.."} {
+		if err := s.Purge(ctx, path); !errors.Is(err, ErrProtected) {
+			t.Errorf("Purge(%q) = %v, want ErrProtected", path, err)
+		}
+	}
+
+	// A link to the root is the root once resolved.
+	dir := t.TempDir()
+	if err := os.Symlink("/", filepath.Join(dir, "root")); err == nil {
+		if err := s.Purge(ctx, filepath.Join(dir, "root")); !errors.Is(err, ErrProtected) {
+			t.Errorf("Purge(link to root) = %v, want ErrProtected", err)
+		}
+	}
+
+	// An ordinary tree is still deleted.
+	victim := filepath.Join(dir, "victim")
+	if err := os.MkdirAll(filepath.Join(victim, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "sub", "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Purge(context.Background(), victim); err != nil {
+		t.Fatalf("Purge of an ordinary folder = %v", err)
+	}
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatalf("the purged folder is still there: %v", err)
+	}
+
+	// A temporary folder is not mistaken for a mount point.
+	if isMountPoint(dir) {
+		t.Errorf("isMountPoint(%q) = true, want false", dir)
+	}
+}

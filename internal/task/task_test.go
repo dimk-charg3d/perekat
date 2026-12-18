@@ -281,3 +281,24 @@ func TestDispatchRejectsOversizedRequest(t *testing.T) {
 		t.Fatalf("Dispatch = %v, want ErrRequestTooLarge", err)
 	}
 }
+
+// At exactly MaxRequestBytes the request still fits: only a byte beyond the
+// limit is an error.
+func TestLimitedReaderBoundary(t *testing.T) {
+	buf := make([]byte, 8)
+	l := &limitedReader{r: strings.NewReader("abc"), left: 3}
+	if n, err := l.Read(buf); n != 3 || err != nil {
+		t.Fatalf("Read = %d, %v", n, err)
+	}
+	if n, err := l.Read(buf); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("Read at the limit = %d, %v; want EOF, not too large", n, err)
+	}
+
+	l = &limitedReader{r: strings.NewReader("abcd"), left: 3}
+	if n, _ := l.Read(buf); n != 3 {
+		t.Fatalf("Read = %d, want 3", n)
+	}
+	if _, err := l.Read(buf); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("Read past the limit = %v, want ErrRequestTooLarge", err)
+	}
+}

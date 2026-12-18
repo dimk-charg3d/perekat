@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"path/filepath"
 	"syscall"
 	"unsafe"
 )
@@ -16,4 +17,12 @@ func diskFree(path string) (free, total int64) {
 	var avail, all, totalFree uint64
 	procDiskFree.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&avail)), uintptr(unsafe.Pointer(&all)), uintptr(unsafe.Pointer(&totalFree)))
 	return int64(avail), int64(all)
+}
+
+// isMountPoint reports whether path starts another volume: a drive root or a
+// folder where a volume is mounted. Windows mount points live under a volume
+// of their own, so a different volume name is what tells them apart.
+func isMountPoint(path string) bool {
+	path = filepath.Clean(path)
+	return filepath.VolumeName(path) != filepath.VolumeName(filepath.Dir(path))
 }

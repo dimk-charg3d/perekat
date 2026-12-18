@@ -130,7 +130,14 @@ type limitedReader struct {
 
 func (l *limitedReader) Read(p []byte) (int, error) {
 	if l.left <= 0 {
-		return 0, ErrRequestTooLarge
+		// At the limit only EOF is acceptable: a request of exactly
+		// MaxRequestBytes ends here, while one more byte is too large.
+		var one [1]byte
+		n, err := l.r.Read(one[:])
+		if n > 0 {
+			return 0, ErrRequestTooLarge
+		}
+		return 0, err
 	}
 	if int64(len(p)) > l.left {
 		p = p[:l.left]

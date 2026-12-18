@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,6 +132,22 @@ func TestInputServiceNotInstalled(t *testing.T) {
 	defer s.Close()
 	if _, err := bufio.NewReader(s).ReadString('\n'); err == nil {
 		t.Fatal("an uninstalled input service was accepted")
+	}
+}
+
+func TestInputHandlerRejectsOversizedRequest(t *testing.T) {
+	s := &bufferStream{}
+	s.WriteString(strings.Repeat("x", maxStreamHeader+1))
+	authorized := false
+	h := InputHandler(
+		func(context.Context, InputRequest) error { authorized = true; return nil },
+		func(context.Context, InputRequest) (json.RawMessage, error) { return nil, nil },
+	)
+	if err := h(context.Background(), s); !errors.Is(err, errStreamHeaderTooLarge) {
+		t.Fatalf("InputHandler = %v, want errStreamHeaderTooLarge", err)
+	}
+	if authorized {
+		t.Fatal("an oversized request reached the policy")
 	}
 }
 

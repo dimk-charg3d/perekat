@@ -3,8 +3,10 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,5 +110,23 @@ func TestFSStreamRespectsFileAccessOff(t *testing.T) {
 	res := roundTrip(t, s, FSRequest{ID: "1", Op: "list", Path: dir})
 	if res.Error == "" {
 		t.Fatalf("listing was allowed with file access off: %#v", res)
+	}
+}
+
+func TestFSStreamRejectsOversizedRequest(t *testing.T) {
+	c := newTestCore(t)
+	s := &bufferStream{}
+	s.WriteString(strings.Repeat("x", maxStreamHeader+1))
+	if err := c.serveFSStream(context.Background(), nil, s); !errors.Is(err, errStreamHeaderTooLarge) {
+		t.Fatalf("serveFSStream = %v, want errStreamHeaderTooLarge", err)
+	}
+}
+
+func TestFSStreamRejectsBrokenRequest(t *testing.T) {
+	c := newTestCore(t)
+	s := &bufferStream{}
+	s.WriteString(`{"op":"list"` + "\n")
+	if err := c.serveFSStream(context.Background(), nil, s); err == nil {
+		t.Fatal("a broken request was accepted")
 	}
 }

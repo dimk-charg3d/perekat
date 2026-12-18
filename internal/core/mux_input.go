@@ -99,7 +99,7 @@ func (req InputRequest) validate() error {
 func InputHandler(authorize func(context.Context, InputRequest) error, inject func(context.Context, InputRequest) (json.RawMessage, error)) stream.ServiceHandler {
 	return func(ctx context.Context, s stream.Stream) error {
 		br := bufio.NewReaderSize(s, 4096)
-		line, err := br.ReadBytes('\n')
+		line, err := readStreamLine(br, maxStreamHeader)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return fmt.Errorf("input stream: read request: %w", err)
 		}
@@ -140,7 +140,7 @@ func RequestInput(ctx context.Context, s stream.Stream, req InputRequest) (Input
 	if err := json.NewEncoder(s).Encode(req); err != nil {
 		return InputResult{}, fmt.Errorf("input: send request: %w", err)
 	}
-	line, err := bufio.NewReaderSize(s, 64<<10).ReadBytes('\n')
+	line, err := readStreamLine(bufio.NewReaderSize(s, 64<<10), maxStreamHeader)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return InputResult{}, fmt.Errorf("input: read answer: %w", err)
 	}

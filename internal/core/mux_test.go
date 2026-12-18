@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -453,6 +454,55 @@ func TestRequestScreenAnswers(t *testing.T) {
 		if _, _, err := RequestScreen(context.Background(), &bufferStream{Buffer: *bytes.NewBufferString(answer)}, ScreenOptions{}); err == nil {
 			t.Fatalf("answer %q was accepted", answer)
 		}
+	}
+}
+
+// readStreamLine keeps what bufio.ReadBytes promises for ordinary lines and a
+// last line at EOF, but stops a line that would grow past the limit.
+func TestReadStreamLine(t *testing.T) {
+	br := bufio.NewReaderSize(strings.NewReader("{\"a\":1}\n{\"b\":2}"), 4)
+	line, err := readStreamLine(br, 32)
+	if err != nil || string(line) != "{\"a\":1}\n" {
+		t.Fatalf("first line = %q, %v", line, err)
+	}
+	line, err = readStreamLine(br, 32)
+	if !errors.Is(err, io.EOF) || string(line) != "{\"b\":2}" {
+		t.Fatalf("last line = %q, %v; want the line and EOF", line, err)
+	}
+
+	// Exactly at the limit still fits.
+	br = bufio.NewReaderSize(strings.NewReader(strings.Repeat("y", 32)), 8)
+	if line, err := readStreamLine(br, 32); len(line) != 32 || !errors.Is(err, io.EOF) {
+		t.Fatalf("line at the limit = %d bytes, %v", len(line), err)
+	}
+	// One byte more is refused instead of buffered whole.
+	br = bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", 33)), 8)
+	if _, err := readStreamLine(br, 32); !errors.Is(err, errStreamHeaderTooLarge) {
+		t.Fatalf("line over the limit = %v, want errStreamHeaderTooLarge", err)
+	}
+}
+
+func TestScreenHandlerRejectsOversizedRequest(t *testing.T) {
+	s := &bufferStream{}
+	s.WriteString(strings.Repeat("x", maxStreamHeader+1))
+	authorized := false
+	h := ScreenHandler(
+		func(context.Context) error { authorized = true; return nil },
+		func(context.Context) ([]byte, error) { return tinyPNG(t, 8, 4), nil },
+	)
+	if err := h(context.Background(), s); !errors.Is(err, errStreamHeaderTooLarge) {
+		t.Fatalf("ScreenHandler = %v, want errStreamHeaderTooLarge", err)
+	}
+	if authorized {
+		t.Fatal("an oversized request reached the policy")
+	}
+}
+
+func TestRequestScreenRejectsOversizedAnswer(t *testing.T) {
+	s := &bufferStream{}
+	s.WriteString(strings.Repeat("x", maxStreamHeader+1))
+	if _, _, err := RequestScreen(context.Background(), s, ScreenOptions{}); !errors.Is(err, errStreamHeaderTooLarge) {
+		t.Fatalf("RequestScreen = %v, want errStreamHeaderTooLarge", err)
 	}
 }
 

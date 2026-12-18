@@ -34,16 +34,60 @@ const (
 	inputService   = "input.v1"
 )
 
+// maxStreamHeader bounds the one JSON line a stream service reads before it
+// knows what to do. A stream has no packet limit, so without it a peer could
+// grow the reader's buffer until memory runs out.
+const maxStreamHeader = 4 << 20
+
+// errStreamHeaderTooLarge is returned for a request line above
+// maxStreamHeader.
+var errStreamHeaderTooLarge = errors.New("stream request is too large")
+
+// readStreamLine reads one line of at most limit bytes. Like
+// bufio.Reader.ReadBytes it returns a last line at EOF together with io.EOF,
+// but it never buffers more than limit bytes.
+func readStreamLine(br *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(line)+len(chunk) > limit {
+			return nil, errStreamHeaderTooLarge
+		}
+		line = append(line, chunk...)
+		switch err {
+		case bufio.ErrBufferFull:
+			continue
+		case nil:
+			return line, nil
+		default:
+			return line, err
+		}
+	}
+}
+
 // streamLink feeds the mux the perekat.stream packets forwarded by the link's
 // read loop, while leaving ordinary packets to the core.
 type streamLink struct {
-	l  *link.Link
-	in <-chan protocol.Packet
+	l      *link.Link
+	in     <-chan protocol.Packet
+	closed chan struct{}
+	once   sync.Once
 }
 
-func (s streamLink) Send(p protocol.Packet) error { return s.l.Send(p) }
+func newStreamLink(l *link.Link, in <-chan protocol.Packet) *streamLink {
+	return &streamLink{l: l, in: in, closed: make(chan struct{})}
+}
 
-func (s streamLink) Receive() (protocol.Packet, error) {
+func (s *streamLink) Send(p protocol.Packet) error {
+	select {
+	case <-s.closed:
+		return io.EOF
+	default:
+		return s.l.Send(p)
+	}
+}
+
+func (s *streamLink) Receive() (protocol.Packet, error) {
 	select {
 	case p, ok := <-s.in:
 		if !ok {
@@ -52,15 +96,21 @@ func (s streamLink) Receive() (protocol.Packet, error) {
 		return p, nil
 	case <-s.l.Done():
 		return protocol.Packet{}, io.EOF
+	case <-s.closed:
+		return protocol.Packet{}, io.EOF
 	}
 }
 
-func (s streamLink) Done() <-chan struct{} { return s.l.Done() }
+func (s *streamLink) Done() <-chan struct{} { return s.l.Done() }
 
-// Close does nothing: the link is shared with the core, which closes it.
-func (s streamLink) Close() error { return nil }
+// Close stops the mux side of the link. The link itself belongs to the core,
+// which closes it, so the read loop of the mux is ended through closed.
+func (s *streamLink) Close() error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
 
-func (s streamLink) SetWriteDeadline(t time.Time) error { return s.l.SetWriteDeadline(t) }
+func (s *streamLink) SetWriteDeadline(t time.Time) error { return s.l.SetWriteDeadline(t) }
 
 // StreamServices are the stream services a daemon installs on a core besides
 // the built-in ones. A nil factory leaves that service off, and a peer opening
@@ -140,7 +190,7 @@ func (c *Core) startMux(l *link.Link) (*stream.Mux, chan protocol.Packet) {
 
 	in := make(chan protocol.Packet, 64)
 	m, err := stream.New(stream.Config{
-		Link:       streamLink{l: l, in: in},
+		Link:       newStreamLink(l, in),
 		Peer:       l.Peer,
 		Self:       c.links.Self,
 		MaxStreams: d.caps.Limits.MaxStreams,
@@ -265,7 +315,7 @@ type screenHeader struct {
 func ScreenHandler(authorize func(context.Context) error, capture func(context.Context) ([]byte, error)) stream.ServiceHandler {
 	return func(ctx context.Context, s stream.Stream) error {
 		br := bufio.NewReaderSize(s, 4096)
-		line, err := br.ReadBytes('\n')
+		line, err := readStreamLine(br, maxStreamHeader)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return fmt.Errorf("screen stream: read request: %w", err)
 		}
@@ -466,7 +516,7 @@ func RequestScreen(ctx context.Context, s stream.Stream, opts ScreenOptions) (Sc
 		return ScreenInfo{}, nil, fmt.Errorf("screen: send request: %w", err)
 	}
 	br := bufio.NewReaderSize(s, 64<<10)
-	line, err := br.ReadBytes('\n')
+	line, err := readStreamLine(br, maxStreamHeader)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return ScreenInfo{}, nil, fmt.Errorf("screen: read answer: %w", err)
 	}
