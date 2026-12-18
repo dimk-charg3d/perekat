@@ -16,6 +16,7 @@
 //   GET  /llm/models                         LLMModels()
 //   POST /llm/ask                            Ask(request)
 //   GET  /screen?device=<id>                  Screen(id)
+//   GET  /adb/devices                        ADBDevices()
 //
 // A decision is "allow_once", "allow_15m" or "deny" (spec §7.3).
 //
@@ -27,8 +28,35 @@ const agentData = (() => {
   const app = window.go && window.go.main && window.go.main.App;
   const token = () => location.hash.slice(1);
 
+  // errorOf keeps the HTTP status and, when the daemon sent its JSON
+  // envelope, the machine-readable code, so the page can act on a 403
+  // instead of only printing it.
+  function errorOf(text, status, fallback) {
+    const out = { ok: false, status: status || 0, code: "", error: text || fallback || "" };
+    try {
+      const body = JSON.parse(text);
+      if (body && body.error) {
+        out.code = body.error.code || "";
+        out.error = body.error.message || out.error;
+      }
+    } catch (err) {
+      // Plain text, as an older daemon or the token check sends it.
+    }
+    return out;
+  }
+
+  // appError does the same for a binding that throws a string such as
+  // "needs_workspace: ...".
+  function appError(err) {
+    const text = String(err);
+    const match = /^([a-z][a-z0-9_]*):\s/.exec(text);
+    const code = match ? match[1] : "";
+    return { ok: false, status: /forbidden|needs_/.test(code) ? 403 : 0, code, error: text };
+  }
+
   // call resolves to {ok: true, value}, {ok: false, missing: true} when this
-  // build has no such route, or {ok: false, error} when it failed.
+  // build has no such route, or {ok: false, status, code, error} when it
+  // failed.
   async function call(names, method, path, body, args) {
     if (app) {
       const name = names.find((n) => typeof app[n] === "function");
@@ -36,7 +64,7 @@ const agentData = (() => {
       try {
         return { ok: true, value: await app[name](...(args || (body === undefined ? [] : [body]))) };
       } catch (err) {
-        return { ok: false, error: String(err) };
+        return appError(err);
       }
     }
     if (!web) return { ok: false, missing: true };
@@ -48,10 +76,10 @@ const agentData = (() => {
       });
       if (res.status === 404 || res.status === 405) return { ok: false, missing: true };
       const text = (await res.text()).trim();
-      if (!res.ok) return { ok: false, error: text || res.statusText };
+      if (!res.ok) return errorOf(text, res.status, res.statusText);
       return { ok: true, value: text ? JSON.parse(text) : null };
     } catch (err) {
-      return { ok: false, error: String(err) };
+      return { ok: false, status: 0, code: "", error: String(err) };
     }
   }
 
@@ -67,6 +95,7 @@ const agentData = (() => {
     saveMCP: (http) => call(["SaveAgentMCP"], "PUT", "/agent/mcp", { http }, [http]),
     checkMCP: () => call(["CheckAgentMCP"], "POST", "/agent/mcp/check"),
     models: () => call(["LLMModels"], "GET", "/llm/models"),
+    adbDevices: () => call(["ADBDevices"], "GET", "/adb/devices"),
     ask,
     screen,
   };
@@ -92,7 +121,7 @@ const agentData = (() => {
         body: JSON.stringify(body),
       });
       if (res.status === 404 || res.status === 405) return { ok: false, missing: true };
-      if (!res.ok) return { ok: false, error: (await res.text()).trim() || res.statusText };
+      if (!res.ok) return errorOf((await res.text()).trim(), res.status, res.statusText);
       const type = res.headers.get("Content-Type") || "";
       if (type.includes("text/event-stream") && res.body) return { ok: true, value: await readAskStream(res.body, onDelta) };
       const raw = (await res.text()).trim();
@@ -163,7 +192,7 @@ const agentData = (() => {
         headers: { "X-Perekat-Token": token() },
       });
       if (res.status === 404 || res.status === 405) return { ok: false, missing: true };
-      if (!res.ok) return { ok: false, error: (await res.text()).trim() || res.statusText };
+      if (!res.ok) return errorOf((await res.text()).trim(), res.status, res.statusText);
       const blob = await res.blob();
       return { ok: true, value: { url: URL.createObjectURL(blob), type: blob.type } };
     } catch (err) {

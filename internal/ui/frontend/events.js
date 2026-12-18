@@ -9,6 +9,7 @@ const perekatEvents = (() => {
   let tries = 0;
   let stopped = false;
   let queued = false;
+  let dirty = false;
 
   // endpoint is the web API's event stream; the token travels in the query
   // because EventSource cannot set headers.
@@ -38,12 +39,20 @@ const perekatEvents = (() => {
     const payload = msg.payload !== undefined ? msg.payload : msg.Payload !== undefined ? msg.Payload : msg;
     if (topic) emit(topic, payload);
     if (!topic || !/^(device|link|task|stream|settings|approval|compute)\./.test(topic)) return;
-    // One refresh for a burst of events, not one per event.
-    if (queued) return;
+    // One refresh at a time for a burst of events, not one per event: an
+    // event that arrives while a refresh is running marks it dirty, and the
+    // same loop refreshes once more at the end.
+    if (queued) {
+      dirty = true;
+      return;
+    }
     queued = true;
-    Promise.resolve().then(() => {
+    Promise.resolve().then(async () => {
+      do {
+        dirty = false;
+        await refresh();
+      } while (dirty);
       queued = false;
-      refresh();
     });
   }
 

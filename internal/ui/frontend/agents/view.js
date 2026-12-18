@@ -2,7 +2,7 @@
 // trail. Everything it shows comes from agentData; when the broker is not in
 // this build the page says so quietly and the local MCP config still works.
 
-const agents = { timer: null, watching: false };
+const agents = { timer: null, watching: false, profile: "" };
 
 const agentClients = ["claude-desktop", "claude-code", "opencode", "cursor", "zed", "vscode", "windsurf", "jetbrains", "codex"];
 const agentClientNames = {
@@ -142,9 +142,22 @@ function agentMCPCard(mcp) {
 
 // Policy
 
+// agentPolicyShown marks the profile in force in the segmented control, so a
+// change made elsewhere (the one-click 403 fix of the preview) is visible
+// without rendering the page again and losing the chat.
+function agentPolicyShown(profile) {
+  agents.profile = profile || "";
+  for (const b of document.querySelectorAll(".segments .segment")) {
+    const on = b.getAttribute("data-profile") === agents.profile;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
 function agentPolicyCard(policy) {
   const value = (policy.ok && policy.value) || null;
   let chosen = value ? value.policy || "workspace" : "";
+  agents.profile = chosen;
   const choices = [
     ["read-only", t("agentReadOnly")],
     ["workspace", t("agentWorkspace")],
@@ -152,20 +165,27 @@ function agentPolicyCard(policy) {
   ];
   const segments = h(
     "div",
-    { class: "segments" },
+    { class: "segments", role: "group", "aria-label": t("agentPolicy") },
     ...choices.map(([code, label]) =>
       h(
         "button",
         {
           type: "button",
           class: "segment" + (chosen === code ? " active" : ""),
+          "data-profile": code,
+          "aria-pressed": chosen === code ? "true" : "false",
           disabled: !value,
           onclick: async (e) => {
             const button = e.currentTarget;
             const r = await agentData.savePolicy({ policy: code });
             if (!r.ok) return agentFail(r);
             chosen = code;
-            for (const b of segments.children) b.classList.toggle("active", b === button);
+            for (const b of segments.children) {
+              const on = b === button;
+              b.classList.toggle("active", on);
+              b.setAttribute("aria-pressed", on ? "true" : "false");
+            }
+            agents.profile = code;
             toast(t("agentSaved"));
           },
         },
@@ -194,56 +214,83 @@ function agentPolicyCard(policy) {
 
 // Approvals
 
-function agentApprovalsCard() {
-  return h("div", { id: "agent-approvals-card", class: "card agent-card", hidden: true }, h("h2", {}, t("agentApprovals")), h("div", { id: "agent-approvals", class: "agent-approvals" }));
-}
+// agentDeciding holds the approvals whose answer is on its way. The periodic
+// reload leaves them alone, so a card never vanishes from under the finger.
+const agentDeciding = new Set();
 
-function agentApprovalRow(a) {
-  const id = a.id !== undefined ? a.id : a.ID;
-  const req = a.request || a;
-  const decide = async (decision) => {
-    for (const b of buttons) b.disabled = true;
-    const r = await agentData.decide(id, decision);
-    if (!r.ok) {
-      for (const b of buttons) b.disabled = false;
-      return agentFail(r);
-    }
-    toast(t("agentDecided"));
-    agentLoadApprovals();
-    if (typeof agentLoadGestureApprovals === "function") agentLoadGestureApprovals();
-  };
-  const buttons = [
-    agentButton(t("agentAllow"), () => decide("allow_once"), "primary"),
-    agentButton(t("agentAllow15"), () => decide("allow_15m")),
-    agentButton(t("agentDeny"), () => decide("deny")),
-  ];
-  const what = [req.tool, req.path].filter(Boolean).join(" · ");
-  const when = a.createdAt || a.created || a.time || a.ts;
+function agentApprovalsCard() {
   return h(
     "div",
-    { class: "agent-approval" },
-    h(
-      "div",
-      { class: "agent-approval-text" },
-      h("div", { class: "agent-approval-title" }, what || req.summary || t("agentAction")),
-      h("div", { class: "muted small" }, [req.device, req.action, when ? agentTime(when) : ""].filter(Boolean).join(" · ")),
-    ),
+    { id: "agent-approvals-card", class: "card agent-card", hidden: true },
+    h("h2", {}, t("agentApprovals") + " ", h("span", { id: "agent-approvals-count", class: "agent-count" }, "")),
+    h("div", { id: "agent-approvals", class: "agent-approvals" }),
+  );
+}
+
+// agentApprovalRow is one request. The compact form is used for tablet
+// gestures: the summary, then exactly Approve and Deny.
+function agentApprovalRow(a, opts) {
+  const compact = !!(opts && opts.compact);
+  const id = a.id !== undefined ? a.id : a.ID;
+  const req = a.request || a;
+  const when = a.createdAt || a.created || a.time || a.ts;
+  const errorLine = h("p", { class: "agent-approval-error bad small", hidden: true });
+  const decide = async (decision, button) => {
+    if (agentDeciding.has(id)) return;
+    agentDeciding.add(id);
+    const buttons = [...row.querySelectorAll("button")];
+    for (const b of buttons) b.disabled = true;
+    if (button) button.classList.add("busy");
+    row.setAttribute("aria-busy", "true");
+    const r = await agentData.decide(id, decision);
+    agentDeciding.delete(id);
+    row.removeAttribute("aria-busy");
+    if (!r.ok) {
+      for (const b of buttons) b.disabled = false;
+      if (button) button.classList.remove("busy");
+      errorLine.hidden = false;
+      errorLine.textContent = r.error || t("agentNotReady");
+      return;
+    }
+    row.classList.add("decided");
+    toast(t("agentDecided"));
+    setTimeout(() => {
+      agentLoadApprovals();
+      if (typeof agentLoadGestureApprovals === "function") agentLoadGestureApprovals();
+    }, 180);
+  };
+  const buttons = compact
+    ? [agentButton(t("agentAllow"), () => decide("allow_once", buttons[0]), "primary"), agentButton(t("agentDeny"), () => decide("deny", buttons[1]), "quiet")]
+    : [
+        agentButton(t("agentAllow"), () => decide("allow_once", buttons[0]), "primary"),
+        agentButton(t("agentAllow15"), () => decide("allow_15m", buttons[1])),
+        agentButton(t("agentDeny"), () => decide("deny", buttons[2]), "quiet"),
+      ];
+  const what = req.summary || [req.tool, req.path].filter(Boolean).join(" · ");
+  const meta = [req.device, req.action, !compact && when ? agentTime(when) : ""].filter(Boolean).join(" · ");
+  const row = h(
+    "div",
+    { class: "agent-approval" + (compact ? " compact" : ""), title: compact && when ? agentTime(when) : "" },
+    h("div", { class: "agent-approval-text" }, h("div", { class: "agent-approval-title" }, what || t("agentAction")), meta ? h("div", { class: "muted small" }, meta) : null, errorLine),
     h("div", { class: "row agent-approval-actions" }, ...buttons),
   );
+  return row;
 }
 
 async function agentLoadApprovals() {
   const card = $("agent-approvals-card");
   const list = $("agent-approvals");
-  if (!card || !list) return;
+  if (!card || !list || agentDeciding.size) return;
   const r = await agentData.approvals();
   const items = r.ok && Array.isArray(r.value) ? r.value : [];
   card.hidden = !items.length;
+  const count = $("agent-approvals-count");
+  if (count) count.textContent = items.length ? String(items.length) : "";
   if (!items.length) {
     list.replaceChildren();
     return;
   }
-  list.replaceChildren(...items.map(agentApprovalRow));
+  list.replaceChildren(...items.map((a) => agentApprovalRow(a)));
 }
 
 // Audit and tasks
@@ -327,13 +374,14 @@ async function renderAgents() {
     agentLoadApprovals();
     agentLoadGestureApprovals();
     agentLoadAudit();
+    agentPaintStatus();
   }, 4000);
 
-  const [policy, mcp, models] = await Promise.all([agentData.policy(), agentData.mcp(), agentData.models()]);
+  const [policy, mcp, models, adb] = await Promise.all([agentData.policy(), agentData.mcp(), agentData.models(), agentData.adbDevices()]);
   return h(
     "div",
     { class: "page agents" },
     h("header", {}, h("span", { class: "head-icon", icon: "agent" }), h("div", { class: "head-text" }, h("h1", {}, t("agentsTitle")), h("p", { class: "muted" }, t("agentsIntro")))),
-    h("div", { class: "body" }, agentLocalAICard(models), agentMCPCard(mcp), agentPolicyCard(policy), agentApprovalsCard(), agentAuditCard()),
+    h("div", { class: "body" }, agentStatusCard(models, adb), agentLocalAICard(models), agentMCPCard(mcp), agentPolicyCard(policy), agentApprovalsCard(), agentAuditCard()),
   );
 }

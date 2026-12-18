@@ -89,6 +89,63 @@ func TestADBScreenNeedsWorkspace(t *testing.T) {
 	}
 }
 
+// A 403 from the screen route carries the code the interface acts on: it
+// says the workspace profile is missing, and after the switch the same call
+// succeeds. This is the one-click path of the Agents page, end to end.
+func TestADBScreenForbiddenCodeThenWorkspace(t *testing.T) {
+	shot := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(shot, testPNG(t, 40, 20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := fakeADB(t, "cat '"+shot+"'\n")
+	broker := agentpolicy.New(agentpolicy.Config{Profile: agentpolicy.ProfileReadOnly})
+	srv := httptest.NewServer(Handler(newTestCore(t), WithAgent(broker), WithADB(client)))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/screen?device=adb:abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		resp.Body.Close()
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if env.Error.Code != "needs_workspace" || env.Error.Message == "" {
+		t.Fatalf("error = %+v", env)
+	}
+
+	// The button: switch the profile to workspace, then repeat the request.
+	put := doJSON(t, http.MethodPut, srv.URL+"/agent/policy", map[string]any{"policy": "workspace"})
+	if put.StatusCode != http.StatusOK {
+		body := mustRead(t, put)
+		t.Fatalf("policy status = %d: %s", put.StatusCode, body)
+	}
+	put.Body.Close()
+
+	again, err := http.Get(srv.URL + "/screen?device=adb:abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Body.Close()
+	if again.StatusCode != http.StatusOK {
+		t.Fatalf("status after the switch = %d", again.StatusCode)
+	}
+	if ct := again.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("content type = %q", ct)
+	}
+}
+
 func TestADBScreenWithoutADB(t *testing.T) {
 	srv := httptest.NewServer(Handler(newTestCore(t)))
 	defer srv.Close()
@@ -170,9 +227,17 @@ func TestADBGestureNeedsInteractive(t *testing.T) {
 	srv := httptest.NewServer(Handler(newTestCore(t), WithAgent(broker), WithADB(client)))
 	defer srv.Close()
 
-	resp := postJSON(t, srv.URL+"/device/gesture", DeviceGesture{Device: "adb:abc", Op: "tap", X: 1, Y: 1}, nil)
+	var env struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	resp := postJSON(t, srv.URL+"/device/gesture", DeviceGesture{Device: "adb:abc", Op: "tap", X: 1, Y: 1}, &env)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if env.Error.Code != "needs_interactive" {
+		t.Fatalf("error code = %q", env.Error.Code)
 	}
 }
 

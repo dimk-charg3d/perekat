@@ -28,6 +28,28 @@ func adbSerial(device string) (string, bool) {
 // remoteTimeout bounds one remote screen or input request.
 const remoteTimeout = 30 * time.Second
 
+// The two refusals the interface can act on: it offers to raise the profile
+// and repeat the call. They are values, not strings, so a handler can tell
+// them apart from a denial that a person made.
+var (
+	errNeedsWorkspace   = errors.New("reading a device screen needs the workspace profile")
+	errNeedsInteractive = errors.New("controlling a device needs the interactive profile")
+)
+
+// writeForbidden answers a refused device call with a code that the interface
+// can act on: needs_workspace and needs_interactive say which profile is
+// missing, plain forbidden is a decision of the policy or of a person.
+func writeForbidden(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errNeedsWorkspace):
+		WriteError(w, http.StatusForbidden, "needs_workspace", err.Error())
+	case errors.Is(err, errNeedsInteractive):
+		WriteError(w, http.StatusForbidden, "needs_interactive", err.Error())
+	default:
+		WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+	}
+}
+
 // authorizeDevice asks the agent policy before a device without its own
 // Perekat policy (a bare ADB tablet) is read or controlled. Reading needs the
 // workspace profile; a gesture needs the interactive one and an approval.
@@ -38,11 +60,11 @@ func authorizeDevice(ctx context.Context, b *agentpolicy.Broker, tool string, ac
 	switch action {
 	case agentpolicy.ActionRead:
 		if b.Profile() == agentpolicy.ProfileReadOnly {
-			return errors.New("reading a device screen needs the workspace profile")
+			return errNeedsWorkspace
 		}
 	case agentpolicy.ActionExecute:
 		if b.Profile() != agentpolicy.ProfileInteractive {
-			return errors.New("controlling a device needs the interactive profile")
+			return errNeedsInteractive
 		}
 	}
 	// An adb device is local: the broker's paired check must not see its
@@ -130,7 +152,7 @@ func registerRemoteRoutes(c *core.Core, broker *agentpolicy.Broker, adbClient *a
 					return
 				}
 				if err := authorizeDevice(r.Context(), broker, "screen_capture", agentpolicy.ActionRead, device, "take a screenshot of "+device); err != nil {
-					WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+					writeForbidden(w, err)
 					return
 				}
 				opts := adb.CaptureOptions{MaxWidth: maxWidth, MaxHeight: maxHeight, Format: format, Quality: quality}
@@ -192,7 +214,7 @@ func registerRemoteRoutes(c *core.Core, broker *agentpolicy.Broker, adbClient *a
 					return
 				}
 				if err := authorizeDevice(r.Context(), broker, "device_gesture", agentpolicy.ActionExecute, g.Device, describeInput(req)); err != nil {
-					WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+					writeForbidden(w, err)
 					return
 				}
 				if err := adbInput(r.Context(), adbClient, serial, req); err != nil {
@@ -215,7 +237,7 @@ func registerRemoteRoutes(c *core.Core, broker *agentpolicy.Broker, adbClient *a
 			}
 			defer s.Close()
 			if _, err := core.RequestInput(ctx, s, req); err != nil {
-				WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+				writeForbidden(w, err)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -229,7 +251,7 @@ func registerRemoteRoutes(c *core.Core, broker *agentpolicy.Broker, adbClient *a
 					return
 				}
 				if err := authorizeDevice(r.Context(), broker, "device_ui_tree", agentpolicy.ActionRead, device, "read the UI tree of "+device); err != nil {
-					WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+					writeForbidden(w, err)
 					return
 				}
 				xml, err := adbClient.UITree(r.Context(), serial)
@@ -251,7 +273,7 @@ func registerRemoteRoutes(c *core.Core, broker *agentpolicy.Broker, adbClient *a
 			defer s.Close()
 			res, err := core.RequestInput(ctx, s, core.InputRequest{Op: core.InputUITree})
 			if err != nil {
-				WriteError(w, http.StatusForbidden, "forbidden", err.Error())
+				writeForbidden(w, err)
 				return
 			}
 			writeJSON(w, UITreeAnswer{Device: device, Format: "json", Tree: res.Tree})
