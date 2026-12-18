@@ -4,3 +4,4 @@
 /android/build/
 /dist/
 *.idsig
+/perekat-gui
