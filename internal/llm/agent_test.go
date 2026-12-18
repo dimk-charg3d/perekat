@@ -185,6 +185,71 @@ func TestAgentToolImagesReachTheModel(t *testing.T) {
 	}
 }
 
+func TestAgentRunsTextToolCall(t *testing.T) {
+	provider := &scriptProvider{responses: []Response{
+		textResponse("I will look.\n<tool_call>{\"name\":\"perekat_screen_capture\",\"arguments\":{\"device\":\"tablet\"}}</tool_call>"),
+		textResponse("The tablet shows settings."),
+	}}
+	tools := &fakeTools{result: "PNG data"}
+	var results []string
+	agent := &Agent{
+		Provider: provider, Model: "fake", Tools: tools,
+		OnToolResult: func(_ ToolCall, text string, err error) {
+			if err != nil {
+				t.Errorf("tool error = %v", err)
+			}
+			results = append(results, text)
+		},
+	}
+	answer, err := agent.Ask(context.Background(), "check the tablet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer != "The tablet shows settings." {
+		t.Errorf("answer = %q", answer)
+	}
+	if len(tools.calls) != 1 || tools.calls[0].Name != "perekat_screen_capture" || tools.calls[0].Arguments != `{"device":"tablet"}` {
+		t.Fatalf("tools = %+v", tools.calls)
+	}
+	if len(results) != 1 || results[0] != "PNG data" {
+		t.Errorf("tool results = %v", results)
+	}
+	// The model is told the fallback format and gets the call back with the
+	// block text removed.
+	system := provider.requests[0].Messages[0].Text()
+	if !strings.Contains(system, "<tool_call>") {
+		t.Errorf("system prompt %q does not explain the fallback", system)
+	}
+	assistant := provider.requests[1].Messages[2]
+	if len(assistant.ToolCalls) != 1 || assistant.ToolCalls[0].Name != "perekat_screen_capture" {
+		t.Errorf("assistant message = %+v", assistant)
+	}
+	if strings.Contains(assistant.Text(), "<tool_call>") || assistant.Text() != "I will look." {
+		t.Errorf("assistant text = %q", assistant.Text())
+	}
+}
+
+func TestAgentPrefersNativeToolCalls(t *testing.T) {
+	provider := &scriptProvider{responses: []Response{
+		{
+			Message: Message{
+				Role:      RoleAssistant,
+				Parts:     []Part{TextPart(`<tool_call>{"name":"text_tool"}</tool_call>`)},
+				ToolCalls: []ToolCall{{ID: "native-1", Name: "native_tool", Arguments: "{}"}},
+			},
+		},
+		textResponse("done"),
+	}}
+	tools := &fakeTools{result: "ok"}
+	agent := &Agent{Provider: provider, Model: "fake", Tools: tools}
+	if _, err := agent.Ask(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.calls) != 1 || tools.calls[0].Name != "native_tool" {
+		t.Fatalf("calls = %+v", tools.calls)
+	}
+}
+
 func TestAgentValidatesInput(t *testing.T) {
 	if _, err := (&Agent{}).Ask(context.Background(), "hi"); err == nil {
 		t.Error("an agent without a provider answered")

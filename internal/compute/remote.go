@@ -19,6 +19,35 @@ const ServiceCompute = "compute.v1"
 // RemoteVersion is the version of the remote compute protocol.
 const RemoteVersion = 1
 
+// maxRemoteRequest bounds the request line of one compute.v1 stream. A stream
+// has no packet limit, so without it a peer could grow the decoder's buffer
+// until memory runs out, before the policy is even asked.
+const maxRemoteRequest = 1 << 20
+
+// errRemoteRequestTooLarge is returned for a request above maxRemoteRequest.
+var errRemoteRequestTooLarge = errors.New("compute: request is too large")
+
+// readRemoteRequest reads one line of at most limit bytes, so a huge request
+// is refused before it is buffered whole.
+func readRemoteRequest(br *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(line)+len(chunk) > limit {
+			return nil, errRemoteRequestTooLarge
+		}
+		line = append(line, chunk...)
+		switch err {
+		case bufio.ErrBufferFull:
+			continue
+		case nil:
+			return line, nil
+		default:
+			return line, err
+		}
+	}
+}
+
 // RemoteOp names one remote compute operation.
 type RemoteOp string
 
@@ -84,7 +113,7 @@ func (r *RemoteServer) Handle(ctx context.Context, s stream.Stream) error {
 		return errors.New("compute: no manager")
 	}
 	br := bufio.NewReaderSize(s, 64<<10)
-	line, err := br.ReadBytes('\n')
+	line, err := readRemoteRequest(br, maxRemoteRequest)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("compute: read request: %w", err)
 	}

@@ -69,6 +69,35 @@ func (o *Ollama) Models(ctx context.Context) ([]string, error) {
 	return models, nil
 }
 
+// Capabilities asks the server what a model can do: "completion", "vision",
+// "tools" and so on. It implements ModelDescriber.
+func (o *Ollama) Capabilities(ctx context.Context, model string) ([]string, error) {
+	body, err := json.Marshal(map[string]string{"model": model})
+	if err != nil {
+		return nil, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, o.base+"/api/show", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := o.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("ollama: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, statusError("ollama", resp)
+	}
+	var out struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return nil, fmt.Errorf("ollama: %w", err)
+	}
+	return out.Capabilities, nil
+}
+
 // Chat implements Provider.
 func (o *Ollama) Chat(ctx context.Context, req Request, onText func(string)) (Response, error) {
 	stream := onText != nil

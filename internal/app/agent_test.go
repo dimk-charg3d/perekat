@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -121,6 +122,60 @@ func TestNewLocalAIUnknownModel(t *testing.T) {
 	_, err := NewLocalAI(context.Background(), AgentConfig{Endpoint: srv.URL, Model: "missing", Timeout: time.Second}, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing") || !strings.Contains(err.Error(), "qwen") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// refusingTools offers one tool and always refuses it, as a read-only daemon does.
+type refusingTools struct{}
+
+func (refusingTools) Tools(context.Context) ([]llm.Tool, error) {
+	return []llm.Tool{{Name: "perekat_screen_capture", Schema: `{"type":"object"}`}}, nil
+}
+
+func (refusingTools) Call(context.Context, string, string) (llm.ToolResult, error) {
+	return llm.ToolResult{}, errors.New("not authorized")
+}
+
+func TestLocalAIReportsToolRefusal(t *testing.T) {
+	turns := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"qwen"}]}`)
+		case "/v1/chat/completions":
+			turns++
+			if turns == 1 {
+				fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"perekat_screen_capture","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"I cannot look at the screen."},"finish_reason":"stop"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ai, err := NewLocalAI(context.Background(), AgentConfig{Endpoint: srv.URL, Timeout: time.Second}, refusingTools{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotErr error
+	var gotText string
+	ai.OnToolResult = func(_ llm.ToolCall, text string, err error) {
+		gotErr, gotText = err, text
+	}
+	answer, err := ai.Ask(context.Background(), "check the tablet", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer != "I cannot look at the screen." {
+		t.Errorf("answer = %q", answer)
+	}
+	if gotErr == nil || !strings.Contains(gotErr.Error(), "not authorized") {
+		t.Errorf("tool error = %v", gotErr)
+	}
+	if gotText != "" {
+		t.Errorf("tool text = %q", gotText)
 	}
 }
 

@@ -71,6 +71,57 @@ func TestDoctorReportNoServer(t *testing.T) {
 	}
 }
 
+func TestDoctorReportOllamaCapabilities(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			fmt.Fprint(w, `{"models":[{"name":"llava:latest"}]}`)
+		case "/api/show":
+			fmt.Fprint(w, `{"capabilities":["completion","vision"]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	lines, err := doctorReport(context.Background(), app.AgentConfig{Endpoint: srv.URL, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := strings.Join(lines, "\n")
+	for _, want := range []string{"ollama", srv.URL, "native /api/chat", "llava:latest", "capabilities: completion, vision", "no native tool calls"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report %q does not mention %q", report, want)
+		}
+	}
+}
+
+func TestDoctorReportOpenAIHasNoCapabilities(t *testing.T) {
+	srv := fakeModelServer(t, "qwen")
+	lines, err := doctorReport(context.Background(), app.AgentConfig{Endpoint: srv.URL, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := strings.Join(lines, "\n")
+	if !strings.Contains(report, "OpenAI-compatible") || !strings.Contains(report, "capabilities: not reported") {
+		t.Errorf("report = %q", report)
+	}
+}
+
+func TestToolRefusalHint(t *testing.T) {
+	hint := toolRefusalHint("read-only", "not authorized: decision deny")
+	for _, want := range []string{"read-only", "perekat agent policy workspace", "Workspace"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint %q does not mention %q", hint, want)
+		}
+	}
+	if got := toolRefusalHint("workspace", "not authorized"); got != "" {
+		t.Errorf("a workspace refusal got the read-only hint: %q", got)
+	}
+	if got := toolRefusalHint("read-only", "dial unix: connection refused"); got != "" {
+		t.Errorf("a network error got the read-only hint: %q", got)
+	}
+}
+
 func TestModelLine(t *testing.T) {
 	if got := modelLine(nil); got != "(no models loaded)" {
 		t.Errorf("empty line = %q", got)

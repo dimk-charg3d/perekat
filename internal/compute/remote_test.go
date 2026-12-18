@@ -2,8 +2,10 @@ package compute
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -342,3 +344,42 @@ func TestRemoteVersionMismatch(t *testing.T) {
 }
 
 func containsString(haystack, needle string) bool { return strings.Contains(haystack, needle) }
+
+// remoteFakeStream is an in-memory stream for the handler: it reads fixed input and
+// keeps whatever the handler writes.
+type remoteFakeStream struct {
+	r   io.Reader
+	out bytes.Buffer
+	ctx context.Context
+}
+
+func (f *remoteFakeStream) Read(p []byte) (int, error)  { return f.r.Read(p) }
+func (f *remoteFakeStream) Write(p []byte) (int, error) { return f.out.Write(p) }
+func (f *remoteFakeStream) Close() error                { return nil }
+func (f *remoteFakeStream) Context() context.Context    { return f.ctx }
+func (f *remoteFakeStream) ID() uint64                  { return 1 }
+func (f *remoteFakeStream) Service() string             { return ServiceCompute }
+func (f *remoteFakeStream) Reset(error) error           { return nil }
+func (f *remoteFakeStream) CloseWrite() error           { return nil }
+
+func TestRemoteRejectsOversizedRequest(t *testing.T) {
+	auth := &fakeAuthorizer{allow: true}
+	m, _ := managerFor(t)
+	srv := &RemoteServer{Manager: m, Policy: auth}
+	s := &remoteFakeStream{r: strings.NewReader(strings.Repeat("x", maxRemoteRequest+1)), ctx: context.Background()}
+	if err := srv.Handle(context.Background(), s); !errors.Is(err, errRemoteRequestTooLarge) {
+		t.Fatalf("Handle = %v, want errRemoteRequestTooLarge", err)
+	}
+	if len(auth.requests()) != 0 {
+		t.Fatal("an oversized request reached the policy")
+	}
+}
+
+func TestRemoteBrokenRequest(t *testing.T) {
+	m, _ := managerFor(t)
+	srv := &RemoteServer{Manager: m, Policy: &fakeAuthorizer{allow: true}}
+	s := &remoteFakeStream{r: strings.NewReader("{not json}\n"), ctx: context.Background()}
+	if err := srv.Handle(context.Background(), s); err == nil {
+		t.Fatal("a broken request was accepted")
+	}
+}

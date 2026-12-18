@@ -63,6 +63,8 @@ Local AI, offline:
   perekat ask [-device <id>] [-model <name>] "<question>"
                             ask a local model, optionally about a device
   perekat llm doctor        check for a local model server (Ollama, llama.cpp, LM Studio)
+  perekat agent policy [read-only|workspace|interactive]
+                            show or change what agents may do on this device
 
 Remote access, for devices that are not on the same network:
   perekat relay                         show the status and the code other devices join with
@@ -121,6 +123,8 @@ func main() {
 		err = askCommand(args)
 	case cmd == "llm":
 		err = llmCommand(args)
+	case cmd == "agent":
+		err = agentCommand(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)

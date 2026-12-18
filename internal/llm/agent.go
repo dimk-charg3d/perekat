@@ -62,7 +62,6 @@ func (a *Agent) Ask(ctx context.Context, question string, images ...Image) (stri
 	if system == "" {
 		system = DefaultSystemPrompt
 	}
-	messages := []Message{SystemMessage(system), UserMessage(question, images...)}
 	var tools []Tool
 	if a.Tools != nil {
 		var err error
@@ -71,6 +70,12 @@ func (a *Agent) Ask(ctx context.Context, question string, images ...Image) (stri
 			return "", fmt.Errorf("list tools: %w", err)
 		}
 	}
+	if len(tools) > 0 {
+		// A local model without native tool calls can still answer with a
+		// text block; the loop below turns it into a call.
+		system += "\n\n" + toolCallInstructions
+	}
+	messages := []Message{SystemMessage(system), UserMessage(question, images...)}
 	for step := 0; step < steps; step++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -78,6 +83,12 @@ func (a *Agent) Ask(ctx context.Context, question string, images ...Image) (stri
 		resp, err := a.Provider.Chat(ctx, Request{Model: a.Model, Messages: messages, Tools: tools}, a.OnText)
 		if err != nil {
 			return "", err
+		}
+		if len(resp.Message.ToolCalls) == 0 && len(tools) > 0 {
+			if calls, rest := ParseTextToolCalls(resp.Message.Text()); len(calls) > 0 {
+				resp.Message.ToolCalls = calls
+				resp.Message.Parts = []Part{TextPart(rest)}
+			}
 		}
 		messages = append(messages, resp.Message)
 		if len(resp.Message.ToolCalls) == 0 {

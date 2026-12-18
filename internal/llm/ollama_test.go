@@ -113,6 +113,46 @@ func TestOllamaTags(t *testing.T) {
 	}
 }
 
+func TestOllamaCapabilities(t *testing.T) {
+	var got map[string]string
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/show" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		fmt.Fprint(w, `{"capabilities":["completion","tools","vision"]}`)
+	})
+	client, err := NewOllama(srv.URL, testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, err := client.Capabilities(context.Background(), "llava:latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["model"] != "llava:latest" {
+		t.Errorf("request = %v", got)
+	}
+	if strings.Join(caps, ",") != "completion,tools,vision" {
+		t.Errorf("capabilities = %v", caps)
+	}
+}
+
+func TestOllamaCapabilitiesUnknownModel(t *testing.T) {
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"model 'nope' not found"}`, http.StatusNotFound)
+	})
+	client, err := NewOllama(srv.URL, testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Capabilities(context.Background(), "nope"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestOllamaServerError(t *testing.T) {
 	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"error":"model 'x' not found"}`)

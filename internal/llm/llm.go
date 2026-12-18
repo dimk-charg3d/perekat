@@ -171,6 +171,13 @@ type Provider interface {
 	Chat(ctx context.Context, req Request, onText func(string)) (Response, error)
 }
 
+// ModelDescriber is implemented by providers that can say what a model
+// supports, such as Ollama's "vision" or "tools". An OpenAI-compatible server
+// has no such endpoint and simply does not implement it.
+type ModelDescriber interface {
+	Capabilities(ctx context.Context, model string) ([]string, error)
+}
+
 // Options configure a client.
 type Options struct {
 	// Client replaces the default HTTP client.

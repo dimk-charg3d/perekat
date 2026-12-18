@@ -114,6 +114,67 @@ func TestOpenAIStream(t *testing.T) {
 	}
 }
 
+func TestOpenAIParallelToolCalls(t *testing.T) {
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, line := range []string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"first","arguments":"{\"x\":"}}]}}]}`,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"second","arguments":"{}"}}]}}]}`,
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+			`data: [DONE]`,
+		} {
+			fmt.Fprintln(w, line)
+			fmt.Fprintln(w)
+		}
+	})
+	client, err := NewOpenAI(srv.URL, testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Chat(context.Background(), Request{Model: "qwen"}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Message.ToolCalls) != 2 {
+		t.Fatalf("calls = %+v", resp.Message.ToolCalls)
+	}
+	if first := resp.Message.ToolCalls[0]; first.ID != "call_a" || first.Name != "first" || first.Arguments != `{"x":1}` {
+		t.Errorf("first = %+v", first)
+	}
+	if second := resp.Message.ToolCalls[1]; second.ID != "call_b" || second.Name != "second" || second.Arguments != "{}" {
+		t.Errorf("second = %+v", second)
+	}
+}
+
+func TestOpenAICancel(t *testing.T) {
+	release := make(chan struct{})
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	defer close(release)
+	client, err := NewOpenAI(srv.URL, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, err = client.Chat(ctx, Request{Model: "x"}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("cancellation took %v", time.Since(start))
+	}
+}
+
 func TestOpenAIVision(t *testing.T) {
 	var got oaRequest
 	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {

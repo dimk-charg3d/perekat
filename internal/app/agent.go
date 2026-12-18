@@ -143,6 +143,9 @@ type LocalAI struct {
 	Tools    llm.ToolRunner
 	MaxSteps int
 	System   string
+	// OnToolResult is told after a tool ran, so the caller can explain a
+	// refusal to the person without hiding it from the model.
+	OnToolResult func(llm.ToolCall, string, error)
 }
 
 // NewLocalAI discovers a server and picks a model. Tools may be nil.
@@ -166,12 +169,13 @@ func NewLocalAI(ctx context.Context, cfg AgentConfig, tools llm.ToolRunner) (*Lo
 // be nil when the caller wants the complete answer only.
 func (a *LocalAI) Ask(ctx context.Context, question string, images []llm.Image, onText func(string)) (string, error) {
 	agent := &llm.Agent{
-		Provider: a.Provider,
-		Model:    a.Model,
-		Tools:    a.Tools,
-		MaxSteps: a.MaxSteps,
-		System:   a.System,
-		OnText:   onText,
+		Provider:     a.Provider,
+		Model:        a.Model,
+		Tools:        a.Tools,
+		MaxSteps:     a.MaxSteps,
+		System:       a.System,
+		OnText:       onText,
+		OnToolResult: a.OnToolResult,
 	}
 	return agent.Ask(ctx, question, images...)
 }
