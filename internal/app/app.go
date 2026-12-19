@@ -156,7 +156,7 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	stopStreams := installStreamServices(c, manager, broker)
 	defer stopStreams()
 
-	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager), ipc.WithMCP(bridge), ipc.WithADB(&adb.Client{})}
+	opts := []ipc.Option{ipc.WithAgent(broker), ipc.WithCompute(manager), ipc.WithMCP(bridge), ipc.WithADB(&adb.Client{}), ipc.WithLLM(newLocalLLM())}
 	setLocalOptions(opts)
 	defer setLocalOptions(nil)
 
