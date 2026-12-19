@@ -79,10 +79,30 @@ func authorizePeer(ctx context.Context, b *agentpolicy.Broker, device, tool stri
 	return nil
 }
 
+// touchInjector is what an injector on a touch-only device adds to the plain
+// one: absolute gestures and the UI tree of its accessibility service. A
+// desktop injector does not implement it, so its pointer path stays.
+type touchInjector interface {
+	Tap(x, y, durationMs int) error
+	Swipe(x1, y1, x2, y2, durationMs int) error
+	UITree(ctx context.Context) ([]byte, error)
+}
+
 // injectLocal carries out an input.v1 request on this machine.
 func injectLocal(ctx context.Context, injector input.Injector, injectErr error, req core.InputRequest) (json.RawMessage, error) {
 	if req.Op == core.InputUITree {
-		return nil, errors.New("the UI tree is not available on this device")
+		host, ok := injector.(touchInjector)
+		if !ok {
+			return nil, errors.New("the UI tree is not available on this device")
+		}
+		tree, err := host.UITree(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(tree) == 0 {
+			return nil, errors.New("the UI tree is empty")
+		}
+		return json.RawMessage(tree), nil
 	}
 	if injectErr != nil {
 		return nil, injectErr
@@ -95,9 +115,17 @@ func injectLocal(ctx context.Context, injector input.Injector, injectErr error, 
 	}
 	switch req.Op {
 	case core.InputTap:
+		// A touch screen takes the point itself; a desktop has only a
+		// pointer to move there first.
+		if host, ok := injector.(touchInjector); ok {
+			return nil, host.Tap(req.X, req.Y, req.DurationMs)
+		}
 		pointer.Warp(req.X, req.Y)
 		return nil, click(injector)
 	case core.InputSwipe:
+		if host, ok := injector.(touchInjector); ok {
+			return nil, host.Swipe(req.X, req.Y, req.X2, req.Y2, req.DurationMs)
+		}
 		return nil, swipe(ctx, injector, req)
 	case core.InputKey:
 		name := desktopKey(req.Key)

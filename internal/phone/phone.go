@@ -168,6 +168,19 @@ func bridgeRoutes() *http.ServeMux {
 		}
 		phonehost.SetAccessibility(state.Active)
 	})
+	// display receives the screen size in pixels, which turns the pixel points
+	// of input.v1 into the fractions of the display a touch needs. The
+	// application reports it again when the screen rotates.
+	mux.HandleFunc("POST /host/display", func(w http.ResponseWriter, r *http.Request) {
+		var size struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		}
+		if json.NewDecoder(r.Body).Decode(&size) != nil {
+			return
+		}
+		phonehost.SetDisplaySize(size.Width, size.Height)
+	})
 	return mux
 }
 

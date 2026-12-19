@@ -3,6 +3,7 @@
 package input
 
 import (
+	"context"
 	"errors"
 	"math"
 	"os"
@@ -166,6 +167,69 @@ func (g *gestureInjector) tap(x, y float64, duration int) {
 
 func (g *gestureInjector) swipe(x1, y1, x2, y2 float64, duration int) {
 	g.send(phonehost.Gesture{Kind: "swipe", X: x1, Y: y1, X2: x2, Y2: y2, Duration: duration})
+}
+
+// errNoScreenSize says why a pixel gesture cannot be placed: the application
+// has not told the daemon how large the display is yet.
+var errNoScreenSize = errors.New("the screen size is not known yet: the application has not reported it")
+
+// fraction converts a point in display pixels, as input.v1 sends it, to the
+// fractions of the display the accessibility service expects, clamped to the
+// screen. A point on the far edge maps to 1, which the service clamps to the
+// last pixel.
+func fraction(x, y int) (fx, fy float64, err error) {
+	width, height, ok := phonehost.DisplaySize()
+	if !ok {
+		return 0, 0, errNoScreenSize
+	}
+	return clamp(float64(x)/float64(width), 0, 1), clamp(float64(y)/float64(height), 0, 1), nil
+}
+
+// Tap sends a tap at the point input.v1 gave. input.v1 counts pixels, while the
+// accessibility service places the touch in fractions of the display, so the
+// point is scaled by the size the application reported.
+func (g *gestureInjector) Tap(x, y, durationMs int) error {
+	if !phonehost.Accessibility() {
+		return phonehost.ErrNoAccessibility
+	}
+	fx, fy, err := fraction(x, y)
+	if err != nil {
+		return err
+	}
+	if durationMs <= 0 {
+		durationMs = 40
+	}
+	g.send(phonehost.Gesture{Kind: "tap", X: fx, Y: fy, Duration: min(durationMs, 60000)})
+	return nil
+}
+
+// Swipe drags from the first point to the second over durationMs. Both points
+// arrive in pixels and are scaled like a tap.
+func (g *gestureInjector) Swipe(x1, y1, x2, y2, durationMs int) error {
+	if !phonehost.Accessibility() {
+		return phonehost.ErrNoAccessibility
+	}
+	fx1, fy1, err := fraction(x1, y1)
+	if err != nil {
+		return err
+	}
+	fx2, fy2, err := fraction(x2, y2)
+	if err != nil {
+		return err
+	}
+	if durationMs <= 0 {
+		durationMs = 300
+	}
+	g.send(phonehost.Gesture{
+		Kind: "swipe", X: fx1, Y: fy1,
+		X2: fx2, Y2: fy2, Duration: min(durationMs, 60000),
+	})
+	return nil
+}
+
+// UITree reads the accessibility tree the application in front exposes.
+func (g *gestureInjector) UITree(ctx context.Context) ([]byte, error) {
+	return phonehost.UITree(ctx)
 }
 
 func (g *gestureInjector) Close() error { return nil }

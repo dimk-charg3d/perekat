@@ -102,6 +102,22 @@ func TestBattery(t *testing.T) {
 	}
 }
 
+func TestDisplaySize(t *testing.T) {
+	t.Cleanup(func() { SetDisplaySize(0, 0) })
+	if _, _, ok := DisplaySize(); ok {
+		t.Fatal("a display size is known before one was reported")
+	}
+	SetDisplaySize(1080, 2400)
+	if width, height, ok := DisplaySize(); !ok || width != 1080 || height != 2400 {
+		t.Fatalf("DisplaySize() = %d, %d, %v", width, height, ok)
+	}
+	// A report without a usable size is not a screen to place a touch on.
+	SetDisplaySize(0, 2400)
+	if _, _, ok := DisplaySize(); ok {
+		t.Fatal("a zero width was accepted as a display")
+	}
+}
+
 func TestClipboardChangedAndRead(t *testing.T) {
 	drainClipboard()
 	ClipboardChanged("hello")

@@ -151,6 +151,21 @@ func TestBridgeAccessibility(t *testing.T) {
 	}
 }
 
+// The application reports the display size so pixel touches can be placed on
+// the screen; a malformed report changes nothing.
+func TestBridgeDisplay(t *testing.T) {
+	phonehost.SetDisplaySize(0, 0)
+	t.Cleanup(func() { phonehost.SetDisplaySize(0, 0) })
+	post(t, bridgeRoutes(), "/host/display", `{"width":1080,"height":2400}`)
+	if width, height, ok := phonehost.DisplaySize(); !ok || width != 1080 || height != 2400 {
+		t.Fatalf("DisplaySize() = %d, %d, %v", width, height, ok)
+	}
+	post(t, bridgeRoutes(), "/host/display", "not json")
+	if width, height, _ := phonehost.DisplaySize(); width != 1080 || height != 2400 {
+		t.Fatalf("a malformed report changed the size to %d, %d", width, height)
+	}
+}
+
 func TestStateOf(t *testing.T) {
 	caps := []feature.Capability{
 		{Name: "clipboard", Version: feature.Version{Major: 1}},

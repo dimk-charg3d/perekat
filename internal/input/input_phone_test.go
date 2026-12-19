@@ -3,7 +3,10 @@
 package input
 
 import (
+	"context"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/charg3d/perekat/internal/phonehost"
 )
@@ -22,6 +25,17 @@ func recorder(t *testing.T) (*gestureInjector, *[]phonehost.Gesture) {
 	g.send = func(gesture phonehost.Gesture) { sent = append(sent, gesture) }
 	return g, &sent
 }
+
+// setScreen installs a display size for a test and forgets it afterwards.
+func setScreen(t *testing.T, width, height int) {
+	t.Helper()
+	phonehost.SetDisplaySize(width, height)
+	t.Cleanup(func() { phonehost.SetDisplaySize(0, 0) })
+}
+
+// at compares a fraction with what it should be, allowing for the rounding of
+// the division.
+func at(got, want float64) bool { return math.Abs(got-want) < 1e-9 }
 
 func TestInjectTap(t *testing.T) {
 	g, sent := recorder(t)
@@ -85,6 +99,121 @@ func TestInjectKeyOnce(t *testing.T) {
 	g.Inject(Event{Code: 1, Pressed: false})
 	if len(*sent) != 1 || (*sent)[0].Kind != "back" {
 		t.Fatalf("gestures = %+v", *sent)
+	}
+}
+
+// A tap and a swipe from input.v1 carry their own points in display pixels:
+// they must reach the accessibility service as fractions of the display.
+func TestTapAndSwipeUseRequestCoordinates(t *testing.T) {
+	g, sent := recorder(t)
+	setScreen(t, 1000, 500)
+	if err := g.Tap(3, 7, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Swipe(0, 1, 2, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(*sent) != 2 {
+		t.Fatalf("gestures = %+v", *sent)
+	}
+	tap := (*sent)[0]
+	if tap.Kind != "tap" || !at(tap.X, 0.003) || !at(tap.Y, 0.014) || tap.Duration != 40 {
+		t.Fatalf("tap = %+v", tap)
+	}
+	drag := (*sent)[1]
+	if drag.Kind != "swipe" || !at(drag.X, 0) || !at(drag.Y, 0.002) ||
+		!at(drag.X2, 0.002) || !at(drag.Y2, 0.006) || drag.Duration != 300 {
+		t.Fatalf("swipe = %+v", drag)
+	}
+}
+
+// The corners are exact and a point outside the screen is kept on it, so a
+// stray coordinate can never leave the touch surface.
+func TestTapAndSwipeClampToTheScreen(t *testing.T) {
+	g, sent := recorder(t)
+	setScreen(t, 1000, 500)
+	if err := g.Tap(1000, 500, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Tap(5000, -20, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Swipe(-100, -100, 5000, 5000, 100); err != nil {
+		t.Fatal(err)
+	}
+	if len(*sent) != 3 {
+		t.Fatalf("gestures = %+v", *sent)
+	}
+	if corner := (*sent)[0]; !at(corner.X, 1) || !at(corner.Y, 1) {
+		t.Fatalf("the far corner = %+v, want 1,1", corner)
+	}
+	if outside := (*sent)[1]; !at(outside.X, 1) || !at(outside.Y, 0) {
+		t.Fatalf("a point beyond the screen = %+v, want 1,0", outside)
+	}
+	if drag := (*sent)[2]; !at(drag.X, 0) || !at(drag.Y, 0) || !at(drag.X2, 1) || !at(drag.Y2, 1) {
+		t.Fatalf("a drag across the whole screen = %+v", drag)
+	}
+}
+
+// Without a reported screen size a pixel point cannot be placed, so nothing
+// is sent rather than a touch in the wrong place.
+func TestTapAndSwipeNeedTheScreenSize(t *testing.T) {
+	g, _ := recorder(t)
+	setScreen(t, 0, 0)
+	if err := g.Tap(1, 1, 0); err == nil {
+		t.Fatal("a tap succeeded without a screen size")
+	}
+	if err := g.Swipe(0, 0, 1, 1, 0); err == nil {
+		t.Fatal("a swipe succeeded without a screen size")
+	}
+}
+
+func TestTapAndSwipeKeepRequestDuration(t *testing.T) {
+	g, sent := recorder(t)
+	setScreen(t, 100, 100)
+	if err := g.Tap(0, 0, 120); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Swipe(0, 0, 1, 1, 900); err != nil {
+		t.Fatal(err)
+	}
+	if (*sent)[0].Duration != 120 || (*sent)[1].Duration != 900 {
+		t.Fatalf("gestures = %+v", *sent)
+	}
+}
+
+func TestTapAndSwipeWithoutAccessibility(t *testing.T) {
+	phonehost.SetAccessibility(false)
+	g := &gestureInjector{send: func(phonehost.Gesture) { t.Fatal("sent without service") }}
+	if err := g.Tap(0, 0, 0); err == nil {
+		t.Fatal("a tap succeeded without the accessibility service")
+	}
+	if err := g.Swipe(0, 0, 1, 1, 0); err == nil {
+		t.Fatal("a swipe succeeded without the accessibility service")
+	}
+}
+
+func TestUITreeAsksTheApplication(t *testing.T) {
+	g, _ := recorder(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	type answer struct {
+		tree []byte
+		err  error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		tree, err := g.UITree(ctx)
+		got <- answer{tree, err}
+	}()
+	e, ok := phonehost.Next(ctx)
+	if !ok || e.Type != "ui" {
+		t.Fatalf("request event = %+v, %v", e, ok)
+	}
+	phonehost.UITreeJSON([]byte(`{"class":"Root"}`))
+	a := <-got
+	if a.err != nil || string(a.tree) != `{"class":"Root"}` {
+		t.Fatalf("UITree = %q, %v", a.tree, a.err)
 	}
 }
 

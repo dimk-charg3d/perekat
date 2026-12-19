@@ -18,6 +18,7 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
+import android.content.res.Configuration;
 import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
@@ -36,6 +37,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.util.DisplayMetrics;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -148,6 +150,14 @@ public class CoreService extends Service {
             new Thread(() -> share(intent), "share").start();
         }
         return START_STICKY;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        // The screen may have rotated: the daemon converts pixel touches with
+        // the size, so it must hear about the new one.
+        reportDisplay();
     }
 
     /** Sends what was shared from another application, showing how it goes. */
@@ -309,6 +319,7 @@ public class CoreService extends Service {
             }
             error = null;
             setAddress(address);
+            reportDisplay();
 
             new Thread(this::serveDaemon, "host").start();
             new Thread(this::reportBattery, "battery").start();
@@ -634,6 +645,29 @@ public class CoreService extends Service {
             // No vibrator.
         }
         getSystemService(NotificationManager.class).cancel(RING_NOTIFICATION);
+    }
+
+    /**
+     * Tells the daemon the display size in pixels. input.v1 sends touches in
+     * pixels while the accessibility service places them in fractions of the
+     * display, so the daemon needs the size to convert one into the other.
+     */
+    private void reportDisplay() {
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        JSONObject size = new JSONObject();
+        try {
+            size.put("width", metrics.widthPixels);
+            size.put("height", metrics.heightPixels);
+        } catch (Exception ignored) {
+            return;
+        }
+        new Thread(() -> {
+            try {
+                call("POST", "host/display", size.toString(), 5000);
+            } catch (Exception ignored) {
+                // The daemon is not up; it asks again when it is.
+            }
+        }, "display").start();
     }
 
     private void reportBattery() {

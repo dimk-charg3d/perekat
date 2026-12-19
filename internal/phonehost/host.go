@@ -31,6 +31,8 @@ var (
 	downloadDir string
 	charge      = -1
 	charging    bool
+	displayW    int
+	displayH    int
 )
 
 // Push queues an event for the application, dropping it if nobody collects.
@@ -77,6 +79,24 @@ func Battery() (percent int, isCharging bool) {
 	mu.Lock()
 	defer mu.Unlock()
 	return charge, charging
+}
+
+// SetDisplaySize records the screen size in pixels that the application
+// reports. A touch from input.v1 arrives in those pixels, while the
+// accessibility service places gestures in fractions of the display, so the
+// daemon needs both dimensions to convert one to the other.
+func SetDisplaySize(width, height int) {
+	mu.Lock()
+	defer mu.Unlock()
+	displayW, displayH = width, height
+}
+
+// DisplaySize returns the screen size in pixels, or ok=false until the
+// application has reported a usable one.
+func DisplaySize() (width, height int, ok bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	return displayW, displayH, displayW > 0 && displayH > 0
 }
 
 // ClipboardChanged records what the user copied on the phone.

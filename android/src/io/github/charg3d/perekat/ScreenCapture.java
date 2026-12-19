@@ -209,12 +209,18 @@ final class ScreenCapture {
             }
         }, handler);
         try {
-            display[0] = projection.createVirtualDisplay("perekat", width, height, density,
+            // The local projection, not the static field: from Android 14 the
+            // field is never set because one projection serves one capture.
+            display[0] = media.createVirtualDisplay("perekat", width, height, density,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
             if (display[0] == null) throw new Exception(context.getString(R.string.screen_empty));
         } catch (Exception e) {
+            // Nothing will produce a frame: give back everything this capture
+            // took, including a one-use projection.
+            release(display);
             reader.close();
             thread.quitSafely();
+            finish(media);
             throw e;
         }
         // A display that never produces a frame must not hold the reader and
