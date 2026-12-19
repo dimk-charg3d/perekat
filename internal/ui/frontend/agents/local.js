@@ -457,7 +457,11 @@ function localRenderPreview(root) {
   // A wrong token is a 403 that a profile change cannot fix: offer only the
   // retry of the frame, not the switch.
   const sw = localFind(root, "agent-permission-switch");
-  if (sw) sw.hidden = localForbiddenAction(f.error) === "retry";
+  if (sw) {
+    sw.hidden = localForbiddenAction(f.error) === "retry";
+    // Keep the switching text while the save is on its way.
+    if (sw.getAttribute("aria-busy") !== "true") sw.textContent = localPermissionLabel(f);
+  }
   const at = localFind(root, "agent-preview-at");
   if (at) at.textContent = f.status === "ready" && f.at ? t("agentPreviewAt", agentTime(f.at)) : "";
   const hint = localFind(root, "agent-preview-empty-hint");
@@ -486,24 +490,41 @@ function localForbiddenAction(error) {
   return /wrong token/i.test(error || "") ? "retry" : "switch";
 }
 
-// localAllowAndRetry is the one-click 403 fix: raise the access profile to
-// workspace, say so in the policy card, then repeat the very same capture.
+// localPermissionProfile is the profile a 403 asks for. Reading a screen needs
+// workspace; a tablet gesture needs interactive, and workspace alone would not
+// fix it, so the second step of read-only -> workspace -> interactive is taken
+// in one click rather than two failed ones.
+function localPermissionProfile(frame) {
+  return frame && frame.code === "needs_interactive" ? "interactive" : "workspace";
+}
+
+// localPermissionLabel names the switch for the profile actually asked for.
+function localPermissionLabel(frame) {
+  return localPermissionProfile(frame) === "interactive" ? t("agentPermissionSwitchInteractive") : t("agentPermissionSwitch");
+}
+
+// localAllowAndRetry is the one-click 403 fix: raise the access profile the
+// 403 asks for, say so in the policy card, then repeat the very same capture.
+// The page is never rendered again, so the chat and the frame stay in place.
 async function localAllowAndRetry(button) {
   if (!button || button.disabled) return;
+  const profile = localPermissionProfile(localAI.frame);
   button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   button.textContent = t("agentPermissionSwitching");
   try {
-    const r = await agentData.savePolicy({ policy: "workspace" });
+    const r = await agentData.savePolicy({ policy: profile });
     if (!r.ok) {
       toast(t("agentPermissionFailed", r.error || ""), true);
       return;
     }
-    if (typeof agentPolicyShown === "function") agentPolicyShown((r.value && r.value.policy) || "workspace");
+    if (typeof agentPolicyShown === "function") agentPolicyShown((r.value && r.value.policy) || profile);
     toast(t("agentSaved"));
     await localPreview(localAI.frame.device);
   } finally {
     button.disabled = false;
-    button.textContent = t("agentPermissionSwitch");
+    button.removeAttribute("aria-busy");
+    button.textContent = localPermissionLabel(localAI.frame);
   }
 }
 

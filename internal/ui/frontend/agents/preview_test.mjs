@@ -9,9 +9,19 @@ import assert from "node:assert/strict";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const context = vm.createContext({});
-const source = readFileSync(join(here, "local.js"), "utf8") + "\n;globalThis.__local = { localFrameReducer, localFrameFrom, localClampZoom, localForbiddenAction, localAI };";
+const source = readFileSync(join(here, "local.js"), "utf8") + "\n;globalThis.__local = { localFrameReducer, localFrameFrom, localClampZoom, localForbiddenAction, localPermissionProfile, localAI };";
 vm.runInContext(source, context, { filename: "local.js" });
-const { localFrameReducer, localFrameFrom, localClampZoom, localForbiddenAction } = context.__local;
+const { localFrameReducer, localFrameFrom, localClampZoom, localForbiddenAction, localPermissionProfile } = context.__local;
+
+// loadData runs agents/data.js in a context with the window it expects. In
+// the desktop window the calls are bindings on window.go.main.App; there is
+// no fetch and no location hash to read.
+function loadData({ app = {}, runtime } = {}) {
+  const ctx = vm.createContext({ api: { web: false }, window: { go: { main: { App: app } }, runtime }, location: { hash: "" } });
+  const code = readFileSync(join(here, "data.js"), "utf8") + "\n;globalThis.__agentData = agentData;";
+  vm.runInContext(code, ctx, { filename: "data.js" });
+  return ctx.__agentData;
+}
 
 const empty = () => ({ status: "empty", url: "", error: "", code: "", httpStatus: 0, at: 0, device: "", zoom: 1 });
 
@@ -83,3 +93,72 @@ test("zoom stays between 100% and 400%", () => {
   const zoomed = localFrameReducer(localFrameReducer(empty(), { type: "zoom", by: 0.25 }), { type: "zoom", by: 10 });
   assert.equal(zoomed.zoom, 4);
 });
+
+test("the one-click fix takes the profile the 403 asks for", () => {
+  // read-only -> workspace for a screen, then workspace -> interactive for a
+  // gesture: each click asks for exactly the profile that was missing.
+  assert.equal(localPermissionProfile(localFrameReducer(empty(), { type: "error", status: 403, code: "needs_workspace" })), "workspace");
+  assert.equal(localPermissionProfile(localFrameReducer(empty(), { type: "error", status: 403, code: "needs_interactive" })), "interactive");
+  assert.equal(localPermissionProfile(empty()), "workspace");
+});
+
+test("a desktop Screen 403 keeps its code for the one-click fix", async () => {
+  for (const code of ["needs_workspace", "needs_interactive"]) {
+    const data = loadData({ app: { Screen: async () => { throw code + ": the profile is too narrow"; } } });
+    const answer = await data.screen("adb:t");
+    assert.equal(answer.ok, false);
+    assert.equal(answer.status, 403);
+    assert.equal(answer.code, code);
+  }
+});
+
+test("a desktop Screen failure without a code stays a plain error", async () => {
+  const data = loadData({ app: { Screen: async () => { throw new Error("capture failed"); } } });
+  const answer = await data.screen("adb:t");
+  assert.equal(answer.ok, false);
+  assert.equal(answer.status, 0);
+  assert.equal(answer.code, "");
+});
+
+test("a desktop Ask streams through the Wails event and unsubscribes", async () => {
+  const seen = [];
+  let handler = null;
+  let off = 0;
+  const runtime = {
+    EventsOn(name, callback) {
+      assert.equal(name, "agent:ask:delta");
+      handler = callback;
+      return () => {
+        off++;
+      };
+    },
+  };
+  const app = {
+    Ask: async () => {
+      handler("he");
+      handler("llo");
+      return { text: "hello" };
+    },
+  };
+  const data = loadData({ app, runtime });
+  const answer = await data.ask({ question: "q" }, (delta) => seen.push(delta));
+  assert.deepEqual(seen, ["he", "llo"]);
+  assert.equal(off, 1);
+  assert.equal(answer.ok, true);
+  assert.equal(answer.value.text, "hello");
+});
+
+test("a desktop Ask unsubscribes even when it fails", async () => {
+  let off = 0;
+  const runtime = {
+    EventsOn: () => () => {
+      off++;
+    },
+  };
+  const data = loadData({ app: { Ask: async () => { throw "model: no server"; } }, runtime });
+  const answer = await data.ask({ question: "q" }, () => {});
+  assert.equal(off, 1);
+  assert.equal(answer.ok, false);
+  assert.equal(answer.code, "model");
+});
+

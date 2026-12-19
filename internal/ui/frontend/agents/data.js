@@ -26,7 +26,11 @@
 const agentData = (() => {
   const web = !!api.web;
   const app = window.go && window.go.main && window.go.main.App;
+  const runtime = window.runtime;
   const token = () => location.hash.slice(1);
+  // askDeltaEvent carries one piece of a streamed answer from the desktop
+  // binding; cmd/perekat-gui/agent_bindings.go emits the same name.
+  const askDeltaEvent = "agent:ask:delta";
 
   // errorOf keeps the HTTP status and, when the daemon sent its JSON
   // envelope, the machine-readable code, so the page can act on a 403
@@ -107,10 +111,20 @@ const agentData = (() => {
   async function ask(body, onDelta) {
     if (app) {
       if (typeof app.Ask !== "function") return { ok: false, missing: true };
+      // The desktop binding streams through Wails events rather than an
+      // HTTP body; subscribe for the length of this one question.
+      let off = null;
+      if (onDelta && runtime && typeof runtime.EventsOn === "function") {
+        off = runtime.EventsOn(askDeltaEvent, (delta) => {
+          if (typeof delta === "string" && delta) onDelta(delta);
+        });
+      }
       try {
         return { ok: true, value: await app.Ask(body) };
       } catch (err) {
-        return { ok: false, error: String(err) };
+        return appError(err);
+      } finally {
+        if (typeof off === "function") off();
       }
     }
     if (!web) return { ok: false, missing: true };
@@ -183,7 +197,10 @@ const agentData = (() => {
       try {
         return { ok: true, value: await app.Screen(device || "") };
       } catch (err) {
-        return { ok: false, error: String(err) };
+        // A binding error is a string such as "needs_workspace: ..."; keep its
+        // code and 403 so the page offers the one-click profile switch here
+        // as it does in the web API.
+        return appError(err);
       }
     }
     if (!web) return { ok: false, missing: true };

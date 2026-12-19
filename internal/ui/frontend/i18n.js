@@ -101,6 +101,7 @@ const texts = {
     agentPreviewRetry: "Повторить",
     agentPermissionTitle: "Нужен доступ к экрану",
     agentPermissionSwitch: "Разрешить просмотр экрана (переключить на workspace) и повторить",
+    agentPermissionSwitchInteractive: "Разрешить управление устройством (переключить на interactive) и повторить",
     agentPermissionSwitching: "Переключаю политику…",
     agentPermissionFailed: "Не удалось переключить политику: {0}",
 
@@ -488,6 +489,7 @@ const texts = {
     agentPreviewRetry: "Retry",
     agentPermissionTitle: "Screen access is needed",
     agentPermissionSwitch: "Allow screen viewing (switch to workspace) and retry",
+    agentPermissionSwitchInteractive: "Allow device control (switch to interactive) and retry",
     agentPermissionSwitching: "Switching the policy…",
     agentPermissionFailed: "The policy could not be switched: {0}",
 

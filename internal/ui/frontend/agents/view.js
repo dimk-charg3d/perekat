@@ -197,7 +197,9 @@ function agentPolicyCard(policy) {
   const recipes = h("input", { id: "agent-recipes", value: value ? (value.recipes || []).join(", ") : "", disabled: !value, placeholder: "build, test" });
   const save = agentButton(t("agentSave"), async () => {
     const split = (x) => x.value.split(",").map((s) => s.trim()).filter(Boolean);
-    const r = await agentData.savePolicy({ policy: chosen, roots: split(roots), recipes: split(recipes) });
+    // agents.profile may have been raised by the one-click 403 fix without the
+    // page being rendered again; saving must not put the old profile back.
+    const r = await agentData.savePolicy({ policy: agents.profile || chosen, roots: split(roots), recipes: split(recipes) });
     if (!r.ok) return agentFail(r);
     toast(t("agentSaved"));
   });

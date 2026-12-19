@@ -15,11 +15,17 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
 	"github.com/charg3d/perekat/internal/adb"
 	"github.com/charg3d/perekat/internal/app"
 	"github.com/charg3d/perekat/internal/llm"
 	"github.com/charg3d/perekat/internal/mcp"
 )
+
+// askDeltaEvent is the Wails event that carries one piece of a streamed
+// answer; agents/data.js listens on the same name.
+const askDeltaEvent = "agent:ask:delta"
 
 // ModelEndpoint is one local model server as the Agents page shows it. The
 // field names are the page's: llm.Endpoint itself has no JSON tags and would
@@ -100,7 +106,8 @@ type AskAnswer struct {
 }
 
 // Ask asks the local model a question, with the daemon's tools when they can
-// be opened, as "perekat ask" does.
+// be opened, as "perekat ask" does. The answer streams to the page while it is
+// written, and is returned whole as well.
 func (a *App) Ask(req AskRequest) (AskAnswer, error) {
 	question := strings.TrimSpace(req.Question)
 	if question == "" {
@@ -113,8 +120,37 @@ func (a *App) Ask(req AskRequest) (AskAnswer, error) {
 	if err != nil {
 		return AskAnswer{}, err
 	}
-	answer, err := ai.Ask(ctx, question, nil, nil)
+	answer, err := a.askModel(ctx, ai, question)
 	return AskAnswer{Text: answer}, err
+}
+
+// textAsker is the part of the local AI that Ask uses, so a test can watch
+// what is passed to it without a model server.
+type textAsker interface {
+	Ask(ctx context.Context, question string, images []llm.Image, onText func(string)) (string, error)
+}
+
+// askModel runs one question and streams its text to the page.
+func (a *App) askModel(ctx context.Context, ai textAsker, question string) (string, error) {
+	return ai.Ask(ctx, question, nil, a.askText())
+}
+
+// askText is the emitter of streamed answer text: one Wails event per delta,
+// which the page subscribes to. An empty delta and an app without a window are
+// both quiet.
+func (a *App) askText() func(string) {
+	return func(delta string) {
+		if delta == "" {
+			return
+		}
+		if a.events != nil {
+			a.events(askDeltaEvent, delta)
+			return
+		}
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, askDeltaEvent, delta)
+		}
+	}
 }
 
 // askTools opens the daemon's MCP tools for one question. Tools are optional:

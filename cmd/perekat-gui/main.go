@@ -56,6 +56,10 @@ type App struct {
 	client *ipc.Client
 	view   string
 	open   string
+	// events sends one event to the page. It is set once the window exists;
+	// without it (a test, or a call before startup) an event is dropped
+	// rather than crashing.
+	events func(name string, data ...interface{})
 }
 
 // InitialView names the page the window opens on: "", "relay", "settings" or
@@ -396,6 +400,7 @@ func main() {
 		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true},
 		OnStartup: func(ctx context.Context) {
 			a.ctx = ctx
+			a.events = func(name string, data ...interface{}) { runtime.EventsEmit(ctx, name, data...) }
 			// "Reply" on a notification brings the window up on that phone.
 			onReply = func(id string) {
 				runtime.WindowUnminimise(ctx)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -63,4 +64,56 @@ func TestAskRequestDecodesWhatThePageSends(t *testing.T) {
 	if req.Question != "what is on the tablet?" || req.Device != "tablet" || req.Endpoint != "http://127.0.0.1:11434" || req.Model != "llava" {
 		t.Errorf("decoded %+v", req)
 	}
+}
+
+// fakeAsker stands in for the local model: it records what Ask passed and
+// streams one piece of text back through the emitter.
+type fakeAsker struct {
+	question string
+	images   []llm.Image
+	onText   func(string)
+	answer   string
+	err      error
+}
+
+func (f *fakeAsker) Ask(ctx context.Context, question string, images []llm.Image, onText func(string)) (string, error) {
+	f.question = question
+	f.images = images
+	f.onText = onText
+	if onText != nil {
+		onText("part")
+	}
+	return f.answer, f.err
+}
+
+func TestAskModelStreamsToThePageEvent(t *testing.T) {
+	var names []string
+	var data []interface{}
+	a := &App{events: func(name string, d ...interface{}) {
+		names = append(names, name)
+		data = append(data, d...)
+	}}
+	ai := &fakeAsker{answer: "the whole answer"}
+	got, err := a.askModel(context.Background(), ai, "what is on the tablet?")
+	if err != nil || got != "the whole answer" {
+		t.Fatalf("askModel = %q, %v", got, err)
+	}
+	if ai.question != "what is on the tablet?" || ai.images != nil {
+		t.Errorf("passed question %q and images %v", ai.question, ai.images)
+	}
+	if ai.onText == nil {
+		t.Fatal("Ask got a nil onText: the answer would not stream in the window")
+	}
+	if len(names) != 1 || names[0] != askDeltaEvent {
+		t.Errorf("events = %v, want one %q", names, askDeltaEvent)
+	}
+	if len(data) != 1 || data[0] != "part" {
+		t.Errorf("event data = %v, want [part]", data)
+	}
+}
+
+func TestAskTextIsQuietWithoutAWindow(t *testing.T) {
+	a := &App{}
+	a.askText()("")     // an empty delta is not an event
+	a.askText()("late") // no window: dropped, not a panic
 }
