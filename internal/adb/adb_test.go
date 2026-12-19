@@ -83,6 +83,95 @@ func TestLocateRejectsDirectory(t *testing.T) {
 	}
 }
 
+// isolateAdb clears every place Locate looks except the one a test sets, so a
+// developer's own adb cannot decide the result.
+func isolateAdb(t *testing.T) string {
+	t.Helper()
+	empty := t.TempDir()
+	home := t.TempDir()
+	t.Setenv(EnvPath, "")
+	t.Setenv("PATH", empty)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // Windows reads this one
+	t.Setenv("ANDROID_HOME", "")
+	t.Setenv("ANDROID_SDK_ROOT", "")
+	return home
+}
+
+// writeADB puts an executable adb under dir and returns its path.
+func writeADB(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "adb")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLocateFindsAdbInAndroidHome(t *testing.T) {
+	isolateAdb(t)
+	sdk := t.TempDir()
+	want := writeADB(t, filepath.Join(sdk, "platform-tools"))
+	t.Setenv("ANDROID_HOME", sdk)
+	got, err := Locate()
+	if err != nil || got != want {
+		t.Fatalf("Locate = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestLocateFindsAdbInAndroidSdkRoot(t *testing.T) {
+	isolateAdb(t)
+	sdk := t.TempDir()
+	want := writeADB(t, filepath.Join(sdk, "platform-tools"))
+	t.Setenv("ANDROID_SDK_ROOT", sdk)
+	got, err := Locate()
+	if err != nil || got != want {
+		t.Fatalf("Locate = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestLocateFindsAdbInHomeAndroidSdk(t *testing.T) {
+	home := isolateAdb(t)
+	want := writeADB(t, filepath.Join(home, "Android", "Sdk", "platform-tools"))
+	got, err := Locate()
+	if err != nil || got != want {
+		t.Fatalf("Locate = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestLocatePrefersAndroidHomeOverSdkRoot(t *testing.T) {
+	isolateAdb(t)
+	home := t.TempDir()
+	sdkRoot := t.TempDir()
+	want := writeADB(t, filepath.Join(home, "platform-tools"))
+	writeADB(t, filepath.Join(sdkRoot, "platform-tools"))
+	t.Setenv("ANDROID_HOME", home)
+	t.Setenv("ANDROID_SDK_ROOT", sdkRoot)
+	got, err := Locate()
+	if err != nil || got != want {
+		t.Fatalf("Locate = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestLocateSkipsNonExecutableSdkAdb(t *testing.T) {
+	isolateAdb(t)
+	sdk := t.TempDir()
+	path := filepath.Join(sdk, "platform-tools", "adb")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not a program"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANDROID_HOME", sdk)
+	if got, err := Locate(); err == nil {
+		t.Fatalf("a non-executable file was accepted: %q", got)
+	}
+}
+
 func TestListParsesUSBAndWiFi(t *testing.T) {
 	c := fakeADB(t, recordArgs+`cat <<'EOF'
 List of devices attached

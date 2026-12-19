@@ -48,6 +48,10 @@ Usage:
   perekat commands          show the file that defines the commands this machine offers
   perekat ping <device>     show a notification on a device
   perekat ring <device>     make a device play a sound
+  perekat screen <device> [-o path] [--width 1200] [--format png|jpeg]
+                            take a screenshot and print where it was saved
+  perekat gesture <device> <tap x y | swipe x1 y1 x2 y2 [ms] | back | text "..." | ui_tree>
+                            touch a device's screen, or read its accessibility tree
   perekat version           show the version
 
 For AI agents:
@@ -117,6 +121,10 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return c.Ping(args[0]) })
 	case cmd == "ring" && len(args) == 1:
 		err = withClient(func(c *ipc.Client) error { return c.Ring(args[0]) })
+	case cmd == "screen":
+		err = screenCommand(args)
+	case cmd == "gesture":
+		err = gestureCommand(args)
 	case cmd == "mcp":
 		err = mcpCommand(args)
 	case cmd == "ask":

@@ -17,6 +17,7 @@ import (
 	"image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -61,7 +62,8 @@ func (w *limitedBuffer) Write(p []byte) (int, error) {
 const EnvPath = "PEREKAT_ADB"
 
 // Locate finds the adb program: the one named by PEREKAT_ADB, else the first
-// adb on PATH.
+// adb on PATH, else the platform-tools of an Android SDK installed in the
+// usual places.
 func Locate() (string, error) {
 	if p := os.Getenv(EnvPath); p != "" {
 		info, err := os.Stat(p)
@@ -73,11 +75,33 @@ func Locate() (string, error) {
 		}
 		return p, nil
 	}
-	path, err := exec.LookPath("adb")
-	if err != nil {
-		return "", errors.New("adb: the adb program was not found (install Android platform-tools or set PEREKAT_ADB)")
+	if path, err := exec.LookPath("adb"); err == nil {
+		return path, nil
 	}
-	return path, nil
+	for _, candidate := range sdkAdbCandidates() {
+		// A path with a separator is checked as it is, and on Windows the
+		// executable extension is tried too.
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("adb: the adb program was not found (install Android platform-tools or set PEREKAT_ADB)")
+}
+
+// sdkAdbCandidates lists where an Android SDK keeps platform-tools when adb is
+// not on PATH: the directories ANDROID_HOME and ANDROID_SDK_ROOT name, then
+// the default install under the home directory.
+func sdkAdbCandidates() []string {
+	var paths []string
+	for _, env := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if dir := os.Getenv(env); dir != "" {
+			paths = append(paths, filepath.Join(dir, "platform-tools", "adb"))
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths, filepath.Join(home, "Android", "Sdk", "platform-tools", "adb"))
+	}
+	return paths
 }
 
 // Client runs adb commands against devices.

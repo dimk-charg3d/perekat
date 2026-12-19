@@ -75,12 +75,22 @@ func (c *Client) ComputeCancel(ctx context.Context, device, id string) error {
 // Screen returns the screen of a device as a PNG, at most maxBytes and at
 // most maxWidth pixels wide (zero means the daemon's default).
 func (c *Client) Screen(ctx context.Context, device string, maxWidth int, maxBytes int64) ([]byte, error) {
+	return c.ScreenFormat(ctx, device, maxWidth, "", maxBytes)
+}
+
+// ScreenFormat is Screen with an explicit picture format ("png" or "jpeg";
+// empty asks for PNG). The daemon answers what it could make: this device's
+// own screen is always PNG.
+func (c *Client) ScreenFormat(ctx context.Context, device string, maxWidth int, format string, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = 16 << 20
 	}
 	q := url.Values{"device": {device}}
 	if maxWidth > 0 {
 		q.Set("maxWidth", strconv.Itoa(maxWidth))
+	}
+	if format != "" {
+		q.Set("format", format)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://perekat/screen?"+q.Encode(), nil)
 	if err != nil {
