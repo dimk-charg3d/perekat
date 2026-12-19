@@ -18,7 +18,7 @@ import (
 func (s *Server) addTools() {
 	ro := readOnly()
 
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_devices_list", Description: "List the devices of this Perekat network.", Annotations: ro}, s.devicesList)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_devices_list", Description: "List the devices of this Perekat network: paired computers and phones, and Android tablets over adb as adb:<serial>.", Annotations: ro}, s.devicesList)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_device_info", Description: "Show one device of this Perekat network.", Annotations: ro}, s.deviceInfo)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_fs_list", Description: "List a folder on a device, with pagination.", Annotations: ro}, s.fsList)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_fs_read", Description: "Read a bounded part of a file on a device, from an offset.", Annotations: ro}, s.fsRead)
@@ -32,9 +32,9 @@ func (s *Server) addTools() {
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_clipboard_set", Description: "Put text on this device's clipboard.", Annotations: writeTool(true)}, s.clipboardSet)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_notify_send", Description: "Show a notification here, or on a device.", Annotations: writeTool(false)}, s.notifySend)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_ui_open", Description: "Open a file or folder on a device in its viewer.", Annotations: writeTool(false)}, s.uiOpen)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_screen_capture", Description: "Capture the screen of this device, another Perekat device or an adb device as a bounded PNG.", Annotations: writeTool(false)}, s.screenCapture)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_device_ui_tree", Description: "Read the accessibility tree of a device's screen.", Annotations: ro}, s.deviceUITree)
-	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_device_gesture", Description: "Tap, swipe, press a key or type on a device; the device asks its owner first.", Annotations: writeTool(true)}, s.deviceGesture)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_screen_capture", Description: "Capture the screen of this device, another Perekat device or an adb device as a bounded PNG. Call perekat_devices_list first and pass the device id, name or adb:<serial>.", Annotations: ro}, s.screenCapture)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_device_ui_tree", Description: "Read the accessibility tree of a device's screen. Call it before perekat_device_gesture to find what to tap.", Annotations: ro}, s.deviceUITree)
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_device_gesture", Description: "Tap, swipe, press a key or type on a device; the device asks its owner first. Read perekat_device_ui_tree first to find the coordinates.", Annotations: writeTool(true)}, s.deviceGesture)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_command_list", Description: "List the commands a device offers.", Annotations: ro}, s.commandList)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_command_run", Description: "Run one of the commands a device offers.", Annotations: writeTool(true)}, s.commandRun)
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: "perekat_compute_recipes", Description: "List the compute recipes a device accepts.", Annotations: ro}, s.computeRecipes)
@@ -402,7 +402,7 @@ type captureOut struct {
 }
 
 func (s *Server) screenCapture(ctx context.Context, _ *sdk.CallToolRequest, in captureIn) (*sdk.CallToolResult, captureOut, error) {
-	if err := s.authorize(ctx, "screen_capture", agentpolicy.ActionExecute, in.Device, ""); err != nil {
+	if err := s.authorize(ctx, "screen_capture", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, captureOut{}, err
 	}
 	raw, err := s.daemon.Screen(ctx, in.Device, clamp(in.MaxWidth, defaultCaptureWidth, defaultCaptureWidth), 16<<20)
@@ -566,6 +566,9 @@ type uiTreeOut struct {
 func (s *Server) deviceUITree(ctx context.Context, _ *sdk.CallToolRequest, in uiTreeIn) (*sdk.CallToolResult, uiTreeOut, error) {
 	if in.Device == "" || in.Device == "self" {
 		return nil, uiTreeOut{}, fmt.Errorf("name the device whose UI tree to read")
+	}
+	if err := s.authorize(ctx, "device_ui_tree", agentpolicy.ActionRead, in.Device, ""); err != nil {
+		return nil, uiTreeOut{}, err
 	}
 	ans, err := s.daemon.UITree(ctx, in.Device)
 	if err != nil {

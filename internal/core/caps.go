@@ -62,6 +62,15 @@ func DefaultLimits() Limits {
 	}
 }
 
+// The names of the features this core offers. The strings are the protocol
+// names, so they must not change: a peer matches them as they are.
+const (
+	capScreen  = "screen"
+	capCompute = "compute"
+	capFS      = "files"
+	capInput   = "input"
+)
+
 // LocalCapabilities lists the feature versions this core build offers. It is
 // the default set until modules are wired into the daemon through the feature
 // registry.
@@ -69,8 +78,10 @@ func LocalCapabilities() []feature.Capability {
 	one := feature.Version{Major: 1}
 	return []feature.Capability{
 		{Name: "clipboard", Version: one, MinPeer: one},
-		{Name: "files", Version: one, MinPeer: one},
-		{Name: "input", Version: one, MinPeer: one},
+		{Name: capFS, Version: one, MinPeer: one},
+		{Name: capInput, Version: one, MinPeer: one},
+		{Name: capScreen, Version: one, MinPeer: one},
+		{Name: capCompute, Version: one, MinPeer: one},
 		{Name: "stream", Version: one, MinPeer: one},
 		{Name: "task", Version: one, MinPeer: one},
 	}

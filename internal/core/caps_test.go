@@ -23,6 +23,21 @@ func perekatPeer(types ...string) protocol.Identity {
 	}
 }
 
+func TestLocalCapabilitiesAdvertiseStreamServices(t *testing.T) {
+	seen := map[string]int{}
+	for _, capability := range LocalCapabilities() {
+		if _, duplicate := seen[capability.Name]; duplicate {
+			t.Fatalf("capability %q is listed twice", capability.Name)
+		}
+		seen[capability.Name] = capability.Version.Major
+	}
+	for _, name := range []string{capScreen, capCompute, capFS, capInput} {
+		if seen[name] < 1 {
+			t.Fatalf("capability %q = %d, want at least 1 (all: %v)", name, seen[name], seen)
+		}
+	}
+}
+
 func TestNegotiateWithoutHelloDefaultsToV1(t *testing.T) {
 	self := []feature.Capability{
 		{Name: "compute", Version: feature.Version{Major: 3}, MinPeer: feature.Version{Major: 1}},

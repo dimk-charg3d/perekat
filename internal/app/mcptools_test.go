@@ -123,8 +123,27 @@ func TestMCPToolsCall(t *testing.T) {
 	if len(res.Images) != 1 || res.Images[0].MIME != "image/png" || len(res.Images[0].Data) == 0 {
 		t.Errorf("result = %+v", res)
 	}
-	if daemon.lastRequest.Tool != "screen_capture" || daemon.lastRequest.Action != agentpolicy.ActionExecute {
-		t.Errorf("authorize request = %+v", daemon.lastRequest)
+	if daemon.lastRequest.Tool != "screen_capture" || daemon.lastRequest.Action != agentpolicy.ActionRead {
+		t.Errorf("authorize request = %+v, want a read of the screen", daemon.lastRequest)
+	}
+
+	// The accessibility tree is read too, and it goes through the same policy.
+	if _, err := tools.Call(ctx, "perekat_device_ui_tree", `{"device":"tablet"}`); err != nil {
+		t.Fatal(err)
+	}
+	if daemon.lastRequest.Tool != "device_ui_tree" || daemon.lastRequest.Action != agentpolicy.ActionRead {
+		t.Errorf("authorize request = %+v, want a read of the UI tree", daemon.lastRequest)
+	}
+
+	// A gesture is not authorized here: the device that carries it out asks
+	// its owner with the execute action. So this call must not replace the
+	// read above with a local question.
+	read := daemon.lastRequest
+	if _, err := tools.Call(ctx, "perekat_device_gesture", `{"device":"tablet","op":"tap","x":10,"y":20}`); err != nil {
+		t.Fatal(err)
+	}
+	if daemon.lastRequest != read {
+		t.Errorf("a gesture asked locally for %+v", daemon.lastRequest)
 	}
 }
 

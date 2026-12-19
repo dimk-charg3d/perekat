@@ -34,6 +34,13 @@ func (s *Server) addPrompts() {
 			{Name: "args", Description: "JSON object of recipe inputs", Required: false},
 		},
 	}, s.promptBuild)
+
+	s.sdk.AddPrompt(&sdk.Prompt{
+		Name: "work-with-tablet", Description: "Look at a tablet and, when asked, drive its screen in order.",
+		Arguments: []*sdk.PromptArgument{
+			{Name: "device", Description: "the device id or name, or adb:<serial>", Required: false},
+		},
+	}, s.promptTablet)
 }
 
 func promptResult(req *sdk.GetPromptRequest, text string) *sdk.GetPromptResult {
@@ -78,5 +85,20 @@ func (s *Server) promptBuild(_ context.Context, req *sdk.GetPromptRequest) (*sdk
 		text += " with args " + args
 	}
 	text += ": call perekat_compute_recipes first to check its inputs, then perekat_compute_submit, poll perekat_compute_status, read the output with perekat_compute_logs and stop it with perekat_compute_cancel if it goes wrong."
+	return promptResult(req, text), nil
+}
+
+// promptTablet spells out the working order for a device with a screen: find
+// it, look at it, and only then touch it.
+func (s *Server) promptTablet(_ context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+	device := req.Params.Arguments["device"]
+	text := "Work with a tablet or phone step by step: " +
+		"1) call perekat_devices_list and pick the device - a paired Perekat device by id or name, or an Android tablet wired over adb as adb:<serial>; " +
+		"2) call perekat_screen_capture with device=<the device> to see its screen; " +
+		"3) to interact, call perekat_device_ui_tree to find the element and its bounds, then perekat_device_gesture with op=tap (x, y), op=swipe (x, y, x2, y2), op=key, op=back or op=text. " +
+		"The device asks its owner before a gesture: do not repeat a refused one, and capture the screen again after it to see the result."
+	if device != "" {
+		text = fmt.Sprintf("The device is %q. ", device) + text
+	}
 	return promptResult(req, text), nil
 }
