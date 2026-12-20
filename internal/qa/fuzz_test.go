@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,8 +15,10 @@ import (
 	"time"
 
 	"github.com/charg3d/perekat/internal/core"
+	"github.com/charg3d/perekat/internal/macros"
 	"github.com/charg3d/perekat/internal/mcp"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/screen"
 	"github.com/charg3d/perekat/internal/vfs"
 )
 
@@ -169,6 +172,97 @@ func FuzzInputRequest(f *testing.F) {
 	})
 }
 
+// FuzzUITreeParser feeds arbitrary trees to the redactor's parser, which reads
+// both the uiautomator XML and the accessibility service's JSON. It must never
+// panic, its verdict must not change between two calls, and every region it
+// reports must have a positive size.
+func FuzzUITreeParser(f *testing.F) {
+	for _, seed := range []string{
+		`<hierarchy rotation="0"><node package="com.example.bank" bounds="[0,0][1080,2400]"><node password="true" bounds="[100,500][980,600]" /></node></hierarchy>`,
+		`{"class":"Root","package":"com.example.chat","bounds":[0,0,1080,2400],"children":[{"class":"EditText","password":true,"bounds":[20,300,1000,400]}]}`,
+		`[{"secure":true,"bounds":{"x":1,"y":2,"w":3,"h":4}}]`,
+		`<node password="true" bounds="[-5,-6][10,10]"/>`,
+		`<node password="true" bounds="[0,0][10,10]"><node password="true" bounds="[0,0][10,10]"/></node>`,
+		strings.Repeat("[", 4096),
+		strings.Repeat("<a>", 4096),
+		`{"children":[{"children":[{"children":[]}]}]}`,
+		``,
+		`not a tree`,
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 256<<10 {
+			data = data[:256<<10]
+		}
+		hints, err := screen.ParseUITree(data)
+		if err != nil {
+			return
+		}
+		again, err := screen.ParseUITree(data)
+		if err != nil {
+			t.Fatalf("ParseUITree(%q) succeeded then failed: %v", data, err)
+		}
+		// A JSON tree is walked in map order, so the region order may differ;
+		// the hash sorts regions and must not.
+		if hints.Hash() != again.Hash() {
+			t.Fatalf("ParseUITree(%q) is not deterministic: %s then %s", data, hints.Hash(), again.Hash())
+		}
+		for _, region := range hints.Regions {
+			if region.W <= 0 || region.H <= 0 {
+				t.Fatalf("region %+v from %q has no size", region, data)
+			}
+		}
+	})
+}
+
+// FuzzMacroParser feeds arbitrary macro documents to the JSON and YAML readers
+// of internal/macros. A document that parses must validate, and must survive
+// being written out and read back in the same format.
+func FuzzMacroParser(f *testing.F) {
+	for _, seed := range []string{
+		`{"name":"login flow","steps":[{"op":"tap","x":100,"y":200}]}`,
+		"name: login flow\nsteps:\n  - op: tap\n    x: 100\n    y: 200\n",
+		"# a recorded macro\nname: x\nrepeat: 2\nsteps:\n  - op: type\n    text: 'say \"hi\": now'\n",
+		`{"name":"x","repeat":-1,"steps":[{"op":"nope"}]}`,
+		`{"name":"x","steps":[{"op":"wait_for_text","text":"Ready","timeout_ms":5000}]}`,
+		"---\nname: x\nsteps: []\n",
+		strings.Repeat("- ", 4096),
+		"",
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 64<<10 {
+			data = data[:64<<10]
+		}
+		if format := macros.DetectFormat(data); format != macros.FormatJSON && format != macros.FormatYAML {
+			t.Fatalf("DetectFormat(%q) = %q", data, format)
+		}
+		for _, format := range []macros.Format{macros.FormatJSON, macros.FormatYAML} {
+			m, err := macros.ParseFormat(data, format)
+			if err != nil {
+				continue
+			}
+			if verr := m.Validate(); verr != nil {
+				t.Fatalf("ParseFormat(%s) accepted a macro that does not validate: %v", format, verr)
+			}
+			encoded, merr := macros.Marshal(m, format)
+			if merr != nil {
+				t.Fatalf("a parsed macro does not re-encode as %s: %v", format, merr)
+			}
+			if _, perr := macros.ParseFormat(encoded, format); perr != nil {
+				t.Fatalf("a re-encoded macro does not parse as %s: %v\nmacro: %s", format, perr, encoded)
+			}
+		}
+		if m, err := macros.Parse(data); err == nil {
+			if verr := m.Validate(); verr != nil {
+				t.Fatalf("Parse accepted a macro that does not validate: %v", verr)
+			}
+		}
+	})
+}
+
 // FuzzMCPJSONRPC sends arbitrary bodies to the real MCP server over
 // Streamable HTTP, in an initialized session. Whatever arrives, the server
 // must answer (a JSON-RPC error counts) and stay alive; a dropped connection
@@ -223,17 +317,17 @@ func FuzzMCPJSONRPC(f *testing.F) {
 }
 
 // startMCPHTTP runs the real MCP server over HTTP on a free loopback port for
-// the life of the fuzz target.
-func startMCPHTTP(f *testing.F) (addr, token string) {
-	f.Helper()
+// the life of the test or fuzz target.
+func startMCPHTTP(tb testTB) (addr, token string) {
+	tb.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	f.Cleanup(cancel)
+	tb.Cleanup(cancel)
 	const bearer = "qa-token"
 	srv := mcp.New(tabletDaemon{})
 	for attempt := 0; attempt < 30; attempt++ {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
-			f.Fatalf("reserve a port: %v", err)
+			tb.Fatalf("reserve a port: %v", err)
 		}
 		addr = ln.Addr().String()
 		ln.Close()
@@ -248,29 +342,40 @@ func startMCPHTTP(f *testing.F) (addr, token string) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	f.Fatal("the MCP server did not start")
+	tb.Fatalf("the MCP server did not start")
 	return "", ""
 }
 
 // mcpHandshake initializes a session and returns its id and protocol version.
 func mcpHandshake(t *testing.T, addr, token string) (session, version string) {
 	t.Helper()
+	session, version, err := mcpHandshakeClient(http.DefaultClient, addr, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session, version
+}
+
+// mcpHandshakeClient is mcpHandshake without testing.T, so concurrent sessions
+// can each do their own handshake in a goroutine and report an error instead of
+// calling Fatalf off the test goroutine.
+func mcpHandshakeClient(client *http.Client, addr, token string) (session, version string, err error) {
 	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"perekat-qa","version":"1"}}}`
 	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/mcp", strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		return "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("initialize: %v", err)
+		return "", "", fmt.Errorf("initialize: %w", err)
 	}
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("initialize: HTTP %d: %s", resp.StatusCode, answer)
+		return "", "", fmt.Errorf("initialize: HTTP %d: %s", resp.StatusCode, answer)
 	}
 	session = resp.Header.Get("Mcp-Session-Id")
 	version = "2025-11-25"
@@ -289,9 +394,9 @@ func mcpHandshake(t *testing.T, addr, token string) (session, version string) {
 		}
 	}
 	// The initialized notification is what a client sends next.
-	_, _ = mcpPost(http.DefaultClient, addr, token, session, version,
+	_, _ = mcpPost(client, addr, token, session, version,
 		[]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
-	return session, version
+	return session, version, nil
 }
 
 // mcpPost sends one body to the MCP endpoint and drains the answer.

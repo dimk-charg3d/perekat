@@ -20,6 +20,14 @@ import (
 	"github.com/charg3d/perekat/internal/stream"
 )
 
+// testTB is the part of *testing.T and *testing.F that the shared helpers
+// use, so a server can be started from a test and from a fuzz target alike.
+type testTB interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Cleanup(func())
+}
+
 // testStream is a stream.Stream over an in-memory reader and writer. It is
 // what a chaos test needs: a readable request, a writable answer and a context
 // that can end the handler.
