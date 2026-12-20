@@ -482,3 +482,29 @@ adb devices -l
 **Коммиты:** `f42ef41` capability-токены, `a8859f6` аудит-журнал, `ea75a07` doctor, `6e5bbf6` конфиг и профили, `d3cb344` интеграция.
 
 **Осталось:** пуш не выполнялся. `capability.Guard` и `BrokerPolicy` готовы и покрыты тестами, но ещё не вставлены в путь MCP/демона: это следующая волна. UI не переделывался, только локальный фильтр журнала на Agents-странице.
+
+---
+
+## 12. Волна 5: результаты гейта
+
+**Дата:** 2026-12-21. **Ветка:** `design/platform-expansion`. **Состояние:** гейт зелёный.
+
+| Команда | Итог | Что было |
+|---|---|---|
+| `go vet ./internal/... ./cmd/...` | PASS | Падений не было. |
+| `go test -race ./internal/... ./cmd/... -count=1` | PASS | Падений не было; `qa`, `core`, `screen` и `cmd/perekat` проходят под `-race`. |
+| `go test -tags phone ./internal/...` | PASS | Падений не было, включая `adb`, `phone` и `phonehost`. |
+| `GOOS=windows go build ./cmd/... ./internal/...` | PASS | Падений не было. |
+| `node internal/ui/frontend/agents/preview_test.mjs` | PASS | 15 из 15. |
+| `git status` | PASS | Дерево чисто после коммита документации. |
+
+**Что починено (по корневой причине, с регрессией):**
+
+1. `parseOASSE` (`internal/llm/openai.go`) получает `ctx`: при завершённом контексте возвращается обёртка `ctx.Err()`, а не `bad stream event: unexpected end of JSON input` от обрезанного события. Регрессия `TestOpenAISSEStalledReportsContext`.
+2. `streamImpl.write` (`internal/stream/mux.go`): `abort` отменяет контекст и сигналит поток одновременно, и `select` мог выбрать `context canceled` вместо причины сброса от пира. Теперь возвращается сохранённый `resetErr` (`rate_limited`). Регрессии `TestStreamWritePrefersResetReason` и `TestMuxRateLimitedWriteReportsReason`.
+
+**Числа:** бенчмарки, фаззинг, хаос и soak сведены в `docs/qa/mega-night-summary.md`; сырые отчёты перф-агентов лежат в `docs/perf/mega-night-bench.md`, стресс-агента — в `analysis/MEGA_W5_STRESS.md`.
+
+**Коммиты:** `7823d19` транспорт (нулевое копирование), `84af690` экран, `b7b03fb` ФС/VFS, `19d331e` MCP-лимитер, `d1a57bc` аудит, `68bc2d4` QA stress/soak/фаззинг, `017856f` отмена SSE. В рабочей копии также лежали незакоммиченные CLI JSON (`0e1d49e`), автодополнение (`e620382`) и systemd unit (`b8575e6`) прошлых сессий; они прошли этот же гейт и закоммичены отдельными логичными коммитами.
+
+**Осталось:** пуш не выполнялся; живой планшет не подключён (BLOCKED, см. сводку); цель фаззинга 10 минут на таргет не выдержана.
