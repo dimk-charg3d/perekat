@@ -3,6 +3,7 @@ package mcp
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,4 +31,20 @@ func LoadToken(dir string) (string, error) {
 		return "", err
 	}
 	return token, nil
+}
+
+// TokenSource names where LoadToken finds the bearer token without showing
+// it: the environment variable when set, otherwise the token file.
+func TokenSource(dir string) string {
+	if strings.TrimSpace(os.Getenv("PEREKAT_MCP_TOKEN")) != "" {
+		return "PEREKAT_MCP_TOKEN"
+	}
+	return filepath.Join(dir, "mcp-token")
+}
+
+// HTTPHint is the startup message of the HTTP server: the address, where the
+// token is and how to rotate it. It never contains the token itself, so it is
+// safe in a terminal, a log or shell history.
+func HTTPHint(addr, dir string) string {
+	return fmt.Sprintf("MCP over HTTP on http://%s/mcp\nthe bearer token is in %s; rotate it by replacing that value\n", addr, TokenSource(dir))
 }

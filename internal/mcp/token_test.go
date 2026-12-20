@@ -40,6 +40,36 @@ func TestLoadTokenCreatesAndReusesFile(t *testing.T) {
 	}
 }
 
+// TestHTTPHintHidesToken is the regression test for the token printed to
+// stderr: the startup line names where the token lives, never the token.
+func TestHTTPHintHidesToken(t *testing.T) {
+	t.Setenv("PEREKAT_MCP_TOKEN", "")
+	dir := t.TempDir()
+	token, err := LoadToken(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint := HTTPHint("127.0.0.1:8717", dir)
+	if strings.Contains(hint, token) {
+		t.Fatalf("the hint contains the token:\n%s", hint)
+	}
+	if !strings.Contains(hint, filepath.Join(dir, "mcp-token")) {
+		t.Fatalf("the hint does not name the token file:\n%s", hint)
+	}
+	if !strings.Contains(hint, "http://127.0.0.1:8717/mcp") {
+		t.Fatalf("the hint does not name the address:\n%s", hint)
+	}
+
+	t.Setenv("PEREKAT_MCP_TOKEN", "env-secret")
+	hint = HTTPHint("127.0.0.1:8717", dir)
+	if strings.Contains(hint, "env-secret") {
+		t.Fatalf("the hint contains the environment token:\n%s", hint)
+	}
+	if !strings.Contains(hint, "PEREKAT_MCP_TOKEN") {
+		t.Fatalf("the hint does not name the environment variable:\n%s", hint)
+	}
+}
+
 func TestRequireBearer(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	h := requireBearer("secret", ok)
