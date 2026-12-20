@@ -35,7 +35,9 @@ Usage:
   perekat daemon [-v] [-web ADDR]   run in the foreground: find devices and keep links to them;
                             -web also serves the interface for a browser, e.g. -web 127.0.0.1:8716
   perekat devices           list connected and paired devices
-  perekat doctor            check the daemon, socket, network, relay and peers
+  perekat doctor [--fix] [--json] [--check id,...] [--list]
+                            check the daemon, socket, network, relay and peers;
+                            --fix repairs the safe problems
   perekat refresh           look for devices again
   perekat pair <device> [key]   ask a device to pair, or accept its request with the key both show
   perekat unpair <device>   forget a device, or refuse its request
@@ -53,6 +55,10 @@ Usage:
   perekat batch status      do one thing on every selected adb device at once;
                             see "perekat batch help" for run, sync, screen, tags
   perekat macro <list|record|run|export|import>   record and replay multi-step scenarios
+  perekat token <issue|list|revoke|check|prune>   capability tokens for agents
+  perekat audit <tail|search|export|verify>   read the agent audit journal
+  perekat config <export|import|diff|validate>   read, compare and move the configuration
+  perekat profile <list|show|apply>   named presets of the agent configuration
   perekat version           show the version
 
 For AI agents:
@@ -96,8 +102,8 @@ func main() {
 		err = phoneDaemon(args)
 	case cmd == "devices" && len(args) == 0:
 		err = devices()
-	case cmd == "doctor" && len(args) == 0:
-		err = doctor()
+	case cmd == "doctor":
+		err = doctorCommand(args)
 	case cmd == "refresh" && len(args) == 0:
 		err = withClient(func(c *ipc.Client) error { return c.Refresh() })
 	case cmd == "pair" && (len(args) == 1 || len(args) == 2):
@@ -138,6 +144,14 @@ func main() {
 		err = llmCommand(args)
 	case cmd == "agent":
 		err = agentCommand(args)
+	case cmd == "token":
+		err = tokenCommand(args)
+	case cmd == "audit":
+		err = auditCommand(args)
+	case cmd == "config":
+		err = configCommand(args)
+	case cmd == "profile":
+		err = profileCommand(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
