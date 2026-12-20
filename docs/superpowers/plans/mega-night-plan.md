@@ -455,3 +455,30 @@ adb devices -l
 **Коммиты:** `bafeac0` макросы, `e7b9e9d` batch/swarm (+ CLI), `d44eaa0` compute 2.0 и лимиты caps, `7d75dbd` локальный ИИ.
 
 **Осталось:** пуш не выполнялся. Кэш результатов и лимиты по рецептам в демоне не включены (`Config.Cache` и `SchedulerConfig.Recipes` пусты): нужна политика размера и значения из настроек, а не константы.
+
+---
+
+## 11. Волна 4: результаты гейта
+
+**Дата:** 2026-12-21. **Ветка:** `design/platform-expansion`. **Состояние:** гейт зелёный.
+
+| Команда | Итог | Что было |
+|---|---|---|
+| `go vet ./internal/... ./cmd/...` | PASS | Падений не было, в том числе после интеграции команд в `main.go`. |
+| `go test -race ./internal/... -count=1` | PASS | Падений не было; новые пакеты `capability`, `audit`, `doctor` и `settings` проходят под `-race`. |
+| `go test -tags phone ./internal/...` | PASS | Падений не было. |
+| `GOOS=windows go build ./cmd/... ./internal/...` | PASS | Падений не было (`space_other.go` закрывает doctor на Windows). |
+| `node internal/ui/frontend/agents/preview_test.mjs` | PASS | 15 из 15, включая новый тест «audit filters mirror the CLI». |
+| `go test -race ./cmd/... -count=1` (сверх гейта) | PASS | CLI-тесты token, audit, config, profile и doctor. |
+
+Волна пришла в рабочую копию уже зелёной: ни одна команда гейта не падала, чинить было нечего.
+
+**Интеграция: `cmd/perekat/main.go`.**
+
+- Диспетчер получил `token`, `audit`, `config`, `profile` и `doctor`; usage перечисляет их и флаги doctor.
+- `perekat doctor` без флагов идёт прежним путём: `doctorCommand` вызывает старую `doctor()` из `main.go` (демон, сокет, сеть, relay, пиры). Проверено запуском без демона: тот же вывод и тот же код 1. Флаги `--json`, `--fix`, `--check`, `--list` включают полный отчёт.
+- Конфликтов объявлений нет: `doctor()` и `doctorEnv` различны; `printJSON` (mcp.go) и `writeJSON` (profile.go) различны; `captureStdout` объявлен только в `device_test.go`.
+
+**Коммиты:** `f42ef41` capability-токены, `a8859f6` аудит-журнал, `ea75a07` doctor, `6e5bbf6` конфиг и профили, `d3cb344` интеграция.
+
+**Осталось:** пуш не выполнялся. `capability.Guard` и `BrokerPolicy` готовы и покрыты тестами, но ещё не вставлены в путь MCP/демона: это следующая волна. UI не переделывался, только локальный фильтр журнала на Agents-странице.
