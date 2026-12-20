@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -369,6 +370,7 @@ func (j *Journal) Query(q Query) ([]Entry, error) {
 	if q.Offset < 0 {
 		q.Offset = 0
 	}
+	q = q.prepare()
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	files, err := j.filesLocked()
@@ -389,7 +391,7 @@ func (j *Journal) Query(q Query) ([]Entry, error) {
 		sc.Buffer(make([]byte, 64<<10), maxLine)
 		for sc.Scan() {
 			line := sc.Bytes()
-			if len(strings.TrimSpace(string(line))) == 0 {
+			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
 			var e Entry

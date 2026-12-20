@@ -16,6 +16,7 @@ package audit
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Entry is one line of the journal: who did what, on which device, with which
@@ -44,13 +45,19 @@ type Entry struct {
 	Hash     string    `json:"hash,omitempty"`
 }
 
-// SearchText is everything a free-text filter matches against, lowercased.
-func (e Entry) SearchText() string {
-	fields := []string{
+// searchFields lists what a free-text filter matches, in the order
+// SearchText joins it.
+func (e Entry) searchFields() [9]string {
+	return [9]string{
 		e.Client, e.Tool, e.Device, e.Path, e.Frame,
 		e.Decision, e.Outcome, e.Reason, e.Error,
 	}
-	return strings.ToLower(strings.Join(fields, " "))
+}
+
+// SearchText is everything a free-text filter matches against, lowercased.
+func (e Entry) SearchText() string {
+	fields := e.searchFields()
+	return strings.ToLower(strings.Join(fields[:], " "))
 }
 
 // Query selects entries. Empty fields do not filter. Agent, Device, Action and
@@ -67,12 +74,27 @@ type Query struct {
 	Text     string
 	Offset   int
 	Limit    int
+
+	// textFold is Text lowercased once by prepare, so matching an entry does
+	// not fold the query again.
+	textFold     string
+	textPrepared bool
 }
 
 // Empty reports whether the query only pages and does not filter.
 func (q Query) Empty() bool {
 	return q.Agent == "" && q.Device == "" && q.Action == "" && q.Decision == "" &&
 		q.Since.IsZero() && q.Until.IsZero() && q.Text == ""
+}
+
+// prepare folds the free-text filter once for the whole scan. Match still
+// works on an unprepared query; it just folds Text itself.
+func (q Query) prepare() Query {
+	if q.Text != "" {
+		q.textFold = strings.ToLower(q.Text)
+		q.textPrepared = true
+	}
+	return q
 }
 
 // Match reports whether e passes the filters of q. Offset and Limit are not
@@ -96,12 +118,84 @@ func (q Query) Match(e Entry) bool {
 	if !q.Until.IsZero() && e.Time.After(q.Until) {
 		return false
 	}
-	if q.Text != "" && !strings.Contains(e.SearchText(), strings.ToLower(q.Text)) {
-		return false
+	if q.Text != "" {
+		needle := q.textFold
+		if !q.textPrepared {
+			needle = strings.ToLower(q.Text)
+		}
+		if !e.containsText(needle) {
+			return false
+		}
 	}
 	return true
 }
 
+// containsText reports whether needle, already lowercased, occurs in the
+// lowercased space-joined search text of e, without building that string.
+func (e Entry) containsText(needle string) bool {
+	// The fields are joined by a single space, so a needle without a space
+	// cannot span two of them: checking each field alone is equivalent and
+	// allocation free. A needle with a space keeps the exact joined search.
+	if !strings.Contains(needle, " ") {
+		fields := e.searchFields()
+		for _, f := range fields {
+			if containsFold(f, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	return strings.Contains(e.SearchText(), needle)
+}
+
+// containsFold reports whether haystack contains needle, ignoring case. For
+// ASCII it scans in place; anything else keeps the Unicode behaviour of
+// lowercasing both sides.
 func containsFold(haystack, needle string) bool {
+	if isASCII(haystack) && isASCII(needle) {
+		return containsFoldASCII(haystack, needle)
+	}
 	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// containsFoldASCII is strings.Contains(strings.ToLower(h), strings.ToLower(n))
+// for ASCII h and n, without allocating.
+func containsFoldASCII(haystack, needle string) bool {
+	n := len(needle)
+	if n == 0 {
+		return true
+	}
+	if n > len(haystack) {
+		return false
+	}
+	first := lowerASCII(needle[0])
+	for i := 0; i+n <= len(haystack); i++ {
+		if lowerASCII(haystack[i]) != first {
+			continue
+		}
+		j := 1
+		for j < n && lowerASCII(haystack[i+j]) == lowerASCII(needle[j]) {
+			j++
+		}
+		if j == n {
+			return true
+		}
+	}
+	return false
+}
+
+func lowerASCII(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + 'a' - 'A'
+	}
+	return c
 }
