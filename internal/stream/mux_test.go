@@ -520,6 +520,45 @@ func TestMuxIdleReaper(t *testing.T) {
 	}
 }
 
+// Received payloads are queued as segments instead of being copied into one
+// buffer, and past maxQueuedSegments the queue coalesces. Reading must still
+// return every byte in order, across segment boundaries.
+func TestMuxReadAcrossQueuedSegments(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", nil)
+	mb := testMux(t, lb, "b", "a", nil)
+	if _, err := ma.Open(context.Background(), OpenOptions{Service: "compute.exec"}); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := mb.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var want []byte
+	for i := 1; i <= maxQueuedSegments+40; i++ {
+		b := []byte{byte(i)}
+		want = append(want, b...)
+		mb.handleFrame(Frame{Stream: sb.ID(), Kind: KindData, Seq: uint64(i), Data: b})
+	}
+
+	got := make([]byte, len(want))
+	for off := 0; off < len(got); {
+		end := off + 10
+		if end > len(got) {
+			end = len(got)
+		}
+		n, err := sb.Read(got[off:end])
+		if err != nil {
+			t.Fatalf("read at %d: %v", off, err)
+		}
+		off += n
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("read %q, want %q", got, want)
+	}
+}
+
 func TestMuxAcceptAfterClose(t *testing.T) {
 	la, lb := newPipePair()
 	mb := testMux(t, lb, "b", "a", nil)
@@ -955,7 +994,7 @@ func TestMuxCloseWriteConcurrentPeerCloseNoLeak(t *testing.T) {
 	<-l.started // the writer is blocked sending the open frame
 
 	// Fill the bounded queue so CloseWrite blocks while enqueueing its frame.
-	f := Frame{Stream: s.ID(), Kind: KindWindow, Credit: 0}
+	f := outbound{frame: Frame{Stream: s.ID(), Kind: KindWindow, Credit: 0}}
 	for i := 0; i < cap(m.writer.q); i++ {
 		m.writer.q <- f
 	}
@@ -975,5 +1014,75 @@ func TestMuxCloseWriteConcurrentPeerCloseNoLeak(t *testing.T) {
 	}
 	if m.lookup(s.ID()) != nil {
 		t.Fatal("stream leaked after concurrent close")
+	}
+}
+
+// TestStreamWritePrefersResetReason checks that a write waiting for credit
+// reports the peer's reset reason when the stream context ends, instead of
+// masking it as context canceled.
+func TestStreamWritePrefersResetReason(t *testing.T) {
+	la, _ := newPipePair()
+	m := testMux(t, la, "a", "b", nil)
+	s := m.newStream(1, "compute.exec", 0, 8) // no send credit yet
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.write(ctx, []byte("x"))
+		done <- err
+	}()
+
+	// Wait until the write holds the stream's write lock, then record the
+	// peer's reset reason and cancel the context the way abort does.
+	deadline := time.Now().Add(time.Second)
+	for s.wmu.TryLock() {
+		s.wmu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("write never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.mu.Lock()
+	s.resetErr = &StreamError{Stream: 1, Code: "rate_limited", Err: ErrStreamReset}
+	s.mu.Unlock()
+	cancel()
+
+	select {
+	case err := <-done:
+		var se *StreamError
+		if !errors.As(err, &se) || se.Code != "rate_limited" {
+			t.Fatalf("write = %v, want rate_limited", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("write did not return")
+	}
+}
+
+// TestMuxRateLimitedWriteReportsReason opens more streams than the peer's
+// burst allows and checks that a write on a rejected stream reports the
+// peer's rate_limited reset.
+func TestMuxRateLimitedWriteReportsReason(t *testing.T) {
+	la, lb := newPipePair()
+	ma := testMux(t, la, "a", "b", nil)
+	testMux(t, lb, "b", "a", nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const extra = 5
+	var opened []Stream
+	for i := 0; i < int(openBurst)+extra; i++ {
+		s, err := ma.Open(ctx, OpenOptions{Service: "compute.exec"})
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		opened = append(opened, s)
+	}
+	for i, s := range opened[int(openBurst):] {
+		_, err := s.Write([]byte("x"))
+		var se *StreamError
+		if !errors.As(err, &se) || se.Code != "rate_limited" {
+			t.Fatalf("write on rejected stream %d = %v, want rate_limited", i, err)
+		}
 	}
 }

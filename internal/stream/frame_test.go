@@ -32,6 +32,30 @@ func TestFrameRoundTrip(t *testing.T) {
 	}
 }
 
+// TestEncodeDataFrameMatchesGeneric pins the hot-path encoder to the generic
+// one: the bytes on the wire must not change.
+func TestEncodeDataFrameMatchesGeneric(t *testing.T) {
+	payloads := [][]byte{
+		[]byte("x"),
+		[]byte("hello"),
+		make([]byte, 1),
+		make([]byte, MaxFrameData),
+	}
+	for _, id := range []uint64{1, 2, 99, 1 << 40} {
+		for _, seq := range []uint64{1, 7, 1 << 33} {
+			for _, p := range payloads {
+				want, err := EncodeFrame(Frame{Stream: id, Kind: KindData, Seq: seq, Data: p})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := encodeDataFrame(id, seq, p); string(got) != string(want) {
+					t.Fatalf("encodeDataFrame(%d, %d, %d bytes) = %q, want %q", id, seq, len(p), got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestFrameDataIsBase64(t *testing.T) {
 	data, err := EncodeFrame(Frame{Stream: 1, Kind: KindData, Seq: 1, Data: []byte("hi")})
 	if err != nil {

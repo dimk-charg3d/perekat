@@ -17,6 +17,11 @@ const (
 	openRate = 10.0
 	// openBurst is the number of incoming opens a peer may make back to back.
 	openBurst = 10.0
+	// maxQueuedSegments bounds the slice headers kept for received payloads.
+	// Past it, payloads are coalesced into the last segment, so a peer sending
+	// tiny frames cannot multiply the receive window's memory by a per-frame
+	// header.
+	maxQueuedSegments = 64
 )
 
 var (
@@ -103,7 +108,7 @@ func New(cfg Config) (*Mux, error) {
 		openLast:   time.Now(),
 	}
 	m.writer = &writer{
-		q:        make(chan Frame, cfg.MaxStreams*2+64),
+		q:        make(chan outbound, cfg.MaxStreams*2+64),
 		link:     cfg.Link,
 		done:     m.done,
 		deadline: cfg.WriteTimeout,
@@ -512,7 +517,7 @@ func (m *Mux) handleData(f Frame) {
 		s.recvSeq++
 		s.recvCredit -= len(f.Data)
 		s.lastActivity = time.Now()
-		s.rbuf = append(s.rbuf, f.Data...)
+		s.enqueueLocked(f.Data)
 		s.signal()
 		s.mu.Unlock()
 	}
@@ -620,10 +625,18 @@ func (m *Mux) reapLoop() {
 	}
 }
 
+// outbound is one queued link write: either a frame for the writer to encode,
+// or the body of a frame that the caller already encoded (the data path, where
+// encoding from the caller's buffer avoids copying the payload first).
+type outbound struct {
+	frame Frame
+	body  []byte
+}
+
 // writer serialises all link writes. link.Send holds a single mutex with no
 // deadline, so a bounded queue keeps a slow peer from blocking every stream.
 type writer struct {
-	q        chan Frame
+	q        chan outbound
 	link     Link
 	done     <-chan struct{}
 	deadline time.Duration
@@ -639,12 +652,18 @@ func (w *writer) run() {
 		select {
 		case <-w.done:
 			return
-		case f := <-w.q:
+		case o := <-w.q:
 			d, hasDeadline := w.link.(writeDeadliner)
 			if hasDeadline && w.deadline > 0 {
 				_ = d.SetWriteDeadline(time.Now().Add(w.deadline))
 			}
-			err := w.link.Send(framePacket(f))
+			var p protocol.Packet
+			if o.body != nil {
+				p = protocol.Packet{ID: time.Now().UnixMilli(), Type: TypeStream, Body: o.body}
+			} else {
+				p = framePacket(o.frame)
+			}
+			err := w.link.Send(p)
 			if hasDeadline {
 				_ = d.SetWriteDeadline(time.Time{})
 			}
@@ -657,6 +676,15 @@ func (w *writer) run() {
 }
 
 func (w *writer) enqueue(ctx context.Context, f Frame) error {
+	return w.enqueueOut(ctx, outbound{frame: f})
+}
+
+// enqueueBody queues an already encoded frame body.
+func (w *writer) enqueueBody(ctx context.Context, body []byte) error {
+	return w.enqueueOut(ctx, outbound{body: body})
+}
+
+func (w *writer) enqueueOut(ctx context.Context, o outbound) error {
 	select {
 	case <-w.done:
 		return ErrClosed
@@ -665,7 +693,7 @@ func (w *writer) enqueue(ctx context.Context, f Frame) error {
 	default:
 	}
 	select {
-	case w.q <- f:
+	case w.q <- o:
 		return nil
 	case <-w.done:
 		return ErrClosed
@@ -676,7 +704,7 @@ func (w *writer) enqueue(ctx context.Context, f Frame) error {
 
 func (w *writer) tryEnqueue(f Frame) bool {
 	select {
-	case w.q <- f:
+	case w.q <- outbound{frame: f}:
 		return true
 	default:
 		return false
@@ -704,8 +732,8 @@ type streamImpl struct {
 	mu     sync.Mutex
 	notify chan struct{}
 
-	rbuf         []byte
-	rerr         error // io.EOF or a reset error, returned after rbuf drains
+	rbuf         [][]byte // received payloads, oldest first, consumed without copying
+	rerr         error    // io.EOF or a reset error, returned after rbuf drains
 	recvSeq      uint64
 	recvCredit   int
 	consumed     int
@@ -739,8 +767,20 @@ func (s *streamImpl) Read(p []byte) (int, error) {
 	for {
 		s.mu.Lock()
 		if len(s.rbuf) > 0 {
-			n := copy(p, s.rbuf)
-			s.rbuf = s.rbuf[n:]
+			n := 0
+			for n < len(p) && len(s.rbuf) > 0 {
+				c := copy(p[n:], s.rbuf[0])
+				n += c
+				if c == len(s.rbuf[0]) {
+					s.rbuf[0] = nil
+					s.rbuf = s.rbuf[1:]
+				} else {
+					s.rbuf[0] = s.rbuf[0][c:]
+				}
+			}
+			if len(s.rbuf) == 0 {
+				s.rbuf = nil
+			}
 			s.consumed += n
 			s.maybeWindowLocked()
 			s.mu.Unlock()
@@ -767,6 +807,21 @@ func (s *streamImpl) Read(p []byte) (int, error) {
 		case <-s.ctx.Done():
 		}
 	}
+}
+
+// enqueueLocked appends a received payload to the read queue. The caller holds
+// s.mu. Payloads are queued as they arrived, so Read serves them without a
+// copy; only past maxQueuedSegments are they merged into the last segment.
+func (s *streamImpl) enqueueLocked(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if len(s.rbuf) >= maxQueuedSegments {
+		last := len(s.rbuf) - 1
+		s.rbuf[last] = append(s.rbuf[last], p...)
+		return
+	}
+	s.rbuf = append(s.rbuf, p)
 }
 
 // maybeWindowLocked returns read credit to the peer, batched at half a window
@@ -810,6 +865,15 @@ func (s *streamImpl) write(ctx context.Context, p []byte) (int, error) {
 			select {
 			case <-ch:
 			case <-ctx.Done():
+				// abort cancels the context and signals the stream, so both
+				// cases may be ready at once. The peer's reset reason is the
+				// real cause; report it instead of the bare cancellation.
+				s.mu.Lock()
+				err := s.resetErr
+				s.mu.Unlock()
+				if err != nil {
+					return total, err
+				}
 				return total, ctx.Err()
 			case <-s.mux.done:
 				return total, s.mux.Err()
@@ -823,14 +887,16 @@ func (s *streamImpl) write(ctx context.Context, p []byte) (int, error) {
 		if n > s.mux.cfg.FrameData {
 			n = s.mux.cfg.FrameData
 		}
-		chunk := append([]byte(nil), p[:n]...)
+		// Encode straight from p while the caller still owns it, so the
+		// payload is not copied into the frame before the writer runs.
+		seq := s.sendSeq + 1
+		body := encodeDataFrame(s.id, seq, p[:n])
 		// Reserve credit before queueing so a fast peer window cannot look
 		// like an overrun, but only advance the sequence once the frame is in.
 		s.sendCredit -= n
-		seq := s.sendSeq + 1
 		s.mu.Unlock()
 
-		if err := s.mux.sendFrame(ctx, Frame{Stream: s.id, Kind: KindData, Seq: seq, Data: chunk}); err != nil {
+		if err := s.mux.writer.enqueueBody(ctx, body); err != nil {
 			s.mu.Lock()
 			s.sendCredit += n
 			s.mu.Unlock()

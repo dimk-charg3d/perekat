@@ -1,9 +1,11 @@
 package stream
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 const (
@@ -94,6 +96,29 @@ func EncodeFrame(f Frame) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(f)
+}
+
+// encodeDataFrame builds the JSON of a data frame straight from p. It is the
+// hot path of Write: it avoids the copy of p into a Frame and the reflection
+// of the generic encoder. Its result is byte for byte what
+// EncodeFrame(Frame{Stream: id, Kind: KindData, Seq: seq, Data: p}) returns,
+// which the tests check.
+func encodeDataFrame(id, seq uint64, p []byte) []byte {
+	var prefix [64]byte
+	b := prefix[:0]
+	b = append(b, `{"stream":`...)
+	b = strconv.AppendUint(b, id, 10)
+	b = append(b, `,"kind":"data","seq":`...)
+	b = strconv.AppendUint(b, seq, 10)
+	b = append(b, `,"data":"`...)
+
+	enc := base64.StdEncoding.EncodedLen(len(p))
+	out := make([]byte, 0, len(b)+enc+2)
+	out = append(out, b...)
+	off := len(out)
+	out = out[:off+enc]
+	base64.StdEncoding.Encode(out[off:], p)
+	return append(out, '"', '}')
 }
 
 // DecodeFrame parses and validates a frame. Unknown JSON fields are ignored so
