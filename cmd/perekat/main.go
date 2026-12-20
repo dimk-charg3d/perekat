@@ -50,6 +50,9 @@ Usage:
                             take a screenshot and print where it was saved
   perekat gesture <device> <tap x y | swipe x1 y1 x2 y2 [ms] | back | text "..." | ui_tree>
                             touch a device's screen, or read its accessibility tree
+  perekat batch status      do one thing on every selected adb device at once;
+                            see "perekat batch help" for run, sync, screen, tags
+  perekat macro <list|record|run|export|import>   record and replay multi-step scenarios
   perekat version           show the version
 
 For AI agents:
@@ -123,6 +126,10 @@ func main() {
 		err = screenCommand(args)
 	case cmd == "gesture":
 		err = gestureCommand(args)
+	case cmd == "batch":
+		err = batchCommand(args)
+	case cmd == "macro":
+		err = macroCommand(args)
 	case cmd == "mcp":
 		err = mcpCommand(args)
 	case cmd == "ask":
