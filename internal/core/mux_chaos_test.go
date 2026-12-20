@@ -91,6 +91,23 @@ func jsonLine(s stream.Stream, line string) error {
 	return err
 }
 
+// writeLineWithin writes one JSON line and fails when the stream does not take
+// it in time. A stream stuck waiting for a window grant blocks forever, which
+// would hang the whole test binary instead of failing this test.
+func writeLineWithin(t *testing.T, name string, s stream.Stream, line string, d time.Duration) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- jsonLine(s, line) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%s: write: %v", name, err)
+		}
+	case <-time.After(d):
+		t.Fatalf("%s: write stayed stuck", name)
+	}
+}
+
 // TestChaosStreamsSurviveDisconnectAndHandover cuts the link, or hands the
 // device over to a new link, while screen.v1, compute.v1 and task.run streams
 // are active. Every stream must end, every handler must return, and no
@@ -165,6 +182,11 @@ func TestChaosStreamsSurviveDisconnectAndHandover(t *testing.T) {
 			waitClosed(t, "screen handler", screenStarted)
 			waitClosed(t, "compute handler", computeStarted)
 
+			// Keep the mux the server has before the cut: after a handover the
+			// device already has a new one, and it is the old mux that must
+			// drop the streams of the closed link.
+			serverMux := currentMux(b, a.Self().DeviceID)
+
 			if handover {
 				// A second link to the same device replaces the first one and
 				// the old link is closed, as a LAN-to-relay handover does.
@@ -183,7 +205,6 @@ func TestChaosStreamsSurviveDisconnectAndHandover(t *testing.T) {
 			// The server side drops every stream it held for the old link.
 			deadline := time.Now().Add(10 * time.Second)
 			for {
-				serverMux := currentMux(b, a.Self().DeviceID)
 				if serverMux == nil || serverMux.ActiveStreams() == 0 {
 					break
 				}
@@ -196,6 +217,9 @@ func TestChaosStreamsSurviveDisconnectAndHandover(t *testing.T) {
 			if handover {
 				// The new link carries new work: the device is not stuck.
 				newMux := muxOf(t, a, peerID)
+				if newMux == serverMux {
+					t.Fatal("the handover kept the mux of the replaced link")
+				}
 				updates, unsubscribe := b.Events().SubscribeTopics(event.TopicTaskState)
 				defer unsubscribe()
 				s, err := newMux.Open(ctx, stream.OpenOptions{Service: taskService})
@@ -203,9 +227,7 @@ func TestChaosStreamsSurviveDisconnectAndHandover(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer s.Close()
-				if err := jsonLine(s, `{"id":"chaos","service":"perekat.health"}`); err != nil {
-					t.Fatal(err)
-				}
+				writeLineWithin(t, "task.run after handover", s, `{"id":"chaos","service":"perekat.health"}`, 10*time.Second)
 				select {
 				case <-updates:
 				case <-time.After(10 * time.Second):
@@ -215,5 +237,42 @@ func TestChaosStreamsSurviveDisconnectAndHandover(t *testing.T) {
 
 			waitGoroutines(t, base)
 		})
+	}
+}
+
+// TestHandoverInstallsFreshMux replaces the link of a paired device several
+// times. Every handover must install a new mux on both sides: when the mux of
+// the replaced link is still registered, startMux refuses to run and the new
+// link is left without one, so a stream opened on it waits forever for a
+// window grant.
+func TestHandoverInstallsFreshMux(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+	connectCores(t, a, b)
+
+	for i := 0; i < 60; i++ {
+		oldA := muxOf(t, a, b.Self().DeviceID)
+		oldB := muxOf(t, b, a.Self().DeviceID)
+		connectCores(t, a, b)
+		newA := muxOf(t, a, b.Self().DeviceID)
+		newB := muxOf(t, b, a.Self().DeviceID)
+		if newA == oldA {
+			t.Fatalf("handover %d: the dialer kept the mux of the replaced link", i)
+		}
+		if newB == oldB {
+			t.Fatalf("handover %d: the accepter kept the mux of the replaced link", i)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		s, err := newA.Open(ctx, stream.OpenOptions{Service: taskService})
+		cancel()
+		if err != nil {
+			t.Fatalf("handover %d: open: %v", i, err)
+		}
+		// A write only succeeds once the peer's mux received the open and
+		// granted a window, so it proves the new link is served.
+		writeLineWithin(t, fmt.Sprintf("handover %d: task.run", i), s, `{"id":"h","service":"perekat.health"}`, 10*time.Second)
+		s.Close()
 	}
 }

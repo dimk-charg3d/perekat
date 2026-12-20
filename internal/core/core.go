@@ -308,6 +308,12 @@ func (c *Core) attach(l *link.Link) {
 		return
 	}
 	d.link, d.identity, d.addr = l, l.Peer, l.RemoteIP()
+	// The mux belongs to the link being replaced. Drop it here, under the
+	// lock, so the read loop of the new link starts a fresh mux instead of
+	// finding the stale one and giving up (startMux refuses while d.mux is
+	// set). The old read loop still closes its own mux when the old link ends
+	// and leaves d.mux alone because it no longer matches.
+	d.mux = nil
 	if d.everLinked {
 		d.reconnects++
 	}
