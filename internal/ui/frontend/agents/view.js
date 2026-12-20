@@ -2,7 +2,7 @@
 // trail. Everything it shows comes from agentData; when the broker is not in
 // this build the page says so quietly and the local MCP config still works.
 
-const agents = { timer: null, watching: false, profile: "" };
+const agents = { timer: null, watching: false, profile: "", audit: { text: "", decision: "" }, auditRows: [], auditJobs: [] };
 
 const agentClients = ["claude-desktop", "claude-code", "opencode", "cursor", "zed", "vscode", "windsurf", "jetbrains", "codex"];
 const agentClientNames = {
@@ -318,16 +318,52 @@ function agentTaskRow(j) {
 }
 
 function agentAuditCard() {
-  return h("div", { class: "card agent-card" }, h("h2", {}, t("agentAudit")), h("div", { id: "agent-audit", class: "agent-audit" }));
+  const filter = agents.audit;
+  const search = h("input", {
+    type: "search",
+    value: filter.text,
+    placeholder: t("agentAuditSearch"),
+    oninput: (e) => {
+      filter.text = e.target.value;
+      agentRenderAudit();
+    },
+  });
+  const decision = h(
+    "select",
+    {
+      onchange: (e) => {
+        filter.decision = e.target.value;
+        agentRenderAudit();
+      },
+    },
+    h("option", { value: "", selected: filter.decision === "" }, t("agentAllDecisions")),
+    ...["allow", "ask", "deny"].map((d) => h("option", { value: d, selected: filter.decision === d }, d)),
+  );
+  return h(
+    "div",
+    { class: "card agent-card" },
+    h("h2", {}, t("agentAudit")),
+    h("div", { class: "row agent-row" }, h("label", { class: "agent-field" }, t("agentSearch"), search), h("label", { class: "agent-field" }, t("agentDecision"), decision)),
+    h("div", { id: "agent-audit", class: "agent-audit" }),
+  );
 }
 
 async function agentLoadAudit() {
+  const [audit, tasks] = await Promise.all([agentData.audit(), agentData.tasks()]);
+  agents.auditRows = audit.ok && Array.isArray(audit.value) ? audit.value : [];
+  const status = tasks.ok && tasks.value ? tasks.value : {};
+  agents.auditJobs = [...(status.compute || []), ...(status.tasks || [])];
+  agentRenderAudit();
+}
+
+// agentRenderAudit draws the cached entries through the current filter, so
+// typing never re-fetches.
+function agentRenderAudit() {
   const box = $("agent-audit");
   if (!box) return;
-  const [audit, tasks] = await Promise.all([agentData.audit(), agentData.tasks()]);
-  const rows = audit.ok && Array.isArray(audit.value) ? audit.value : [];
-  const status = tasks.ok && tasks.value ? tasks.value : {};
-  const jobs = [...(status.compute || []), ...(status.tasks || [])];
+  const all = agents.auditRows;
+  const rows = agentData.filterAudit ? agentData.filterAudit(all, agents.audit) : all;
+  const jobs = agents.auditJobs;
   const out = [];
   if (rows.length) {
     out.push(
@@ -353,7 +389,7 @@ async function agentLoadAudit() {
     );
   }
   if (jobs.length) out.push(h("h3", {}, t("agentTasks")), ...jobs.map(agentTaskRow));
-  if (!out.length) out.push(h("p", { class: "muted small" }, t("agentNoAudit")));
+  if (!out.length) out.push(h("p", { class: "muted small" }, all.length ? t("agentNoMatches") : t("agentNoAudit")));
   box.replaceChildren(...out);
 }
 

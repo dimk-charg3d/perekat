@@ -76,6 +76,9 @@ type Request struct {
 	// Summary is a short, human-readable description shown in the approval
 	// card. It must not contain secrets.
 	Summary string `json:"summary,omitempty"`
+	// Frame links the action to the screen frame it was drawn on, when the
+	// request came from a device screen. It is recorded in the audit journal.
+	Frame string `json:"frame,omitempty"`
 }
 
 // Choice is a person's answer to an approval request.

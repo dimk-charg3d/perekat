@@ -176,7 +176,10 @@ func (b *Broker) Roots() []string {
 // Result is the outcome of an authorization. Approval is set when a person
 // was asked.
 type Result struct {
-	Decision Decision  `json:"decision"`
+	Decision Decision `json:"decision"`
+	// Reason explains the decision in one short line; it goes to the audit
+	// journal.
+	Reason   string    `json:"reason,omitempty"`
 	Approval *Approval `json:"approval,omitempty"`
 }
 
@@ -192,32 +195,53 @@ func (b *Broker) Authorize(ctx context.Context, req Request) (Decision, error) {
 func (b *Broker) AuthorizeResult(ctx context.Context, req Request) (Result, error) {
 	start := b.now()
 	res, err := b.decide(ctx, req)
-	b.record(req, res.Decision, start, err)
+	b.record(req, res, start, err)
 	return res, err
 }
 
 func (b *Broker) decide(ctx context.Context, req Request) (Result, error) {
 	base := b.base(req)
 	if base == Deny {
-		return Result{Decision: Deny}, nil
+		return Result{Decision: Deny, Reason: b.denyReason(req)}, nil
 	}
 	if req.Path != "" {
 		if _, err := Resolve(b.Roots(), req.Path); err != nil {
-			return Result{Decision: Deny}, nil
+			return Result{Decision: Deny, Reason: "path is outside the allowed roots"}, nil
 		}
 	}
 	if base == Allow {
-		return Result{Decision: Allow}, nil
+		return Result{Decision: Allow, Reason: "allowed by the access profile"}, nil
 	}
 	if b.granted(req) {
-		return Result{Decision: Allow}, nil
+		return Result{Decision: Allow, Reason: "covered by a 15-minute grant"}, nil
 	}
 
 	a, err := b.Request(ctx, req)
 	if err != nil {
-		return Result{Decision: Deny, Approval: &a}, err
+		return Result{Decision: Deny, Reason: err.Error(), Approval: &a}, err
 	}
-	return Result{Decision: a.Decision, Approval: &a}, nil
+	reason := "denied by a person"
+	if a.Decision == Allow {
+		reason = "approved by a person"
+	}
+	return Result{Decision: a.Decision, Reason: reason, Approval: &a}, nil
+}
+
+// denyReason says which rule of the profile denied a request, for the audit
+// line. It never widens a decision; it only explains one.
+func (b *Broker) denyReason(req Request) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.paired != nil && req.DeviceID != "" && !b.paired(req.DeviceID) {
+		return "device is not paired"
+	}
+	switch b.profile {
+	case ProfileReadOnly:
+		return "the read-only profile allows reads only"
+	case ProfileWorkspace:
+		return "the workspace profile does not allow " + string(req.Action)
+	}
+	return "denied by the access profile"
 }
 
 // base is the profile-only decision, before paths and grants.
@@ -412,21 +436,27 @@ func (b *Broker) AuditEntries(offset, limit int) ([]AuditEntry, error) {
 }
 
 // record writes the audit line.
-func (b *Broker) record(req Request, decision Decision, start time.Time, err error) {
+func (b *Broker) record(req Request, res Result, start time.Time, err error) {
 	if b.audit == nil {
 		return
 	}
+	now := b.now()
 	e := AuditEntry{
-		Time:     b.now(),
+		Time:     now,
 		Client:   req.Client,
 		Tool:     req.Tool,
 		Device:   req.DeviceID,
 		Path:     req.Path,
-		Decision: string(decision),
-		MS:       b.now().Sub(start).Milliseconds(),
+		Frame:    req.Frame,
+		Decision: string(res.Decision),
+		Reason:   res.Reason,
+		MS:       now.Sub(start).Milliseconds(),
 	}
 	if err != nil {
 		e.Error = err.Error()
+		if e.Reason == "" {
+			e.Reason = err.Error()
+		}
 	}
 	_ = b.audit.Append(e)
 }

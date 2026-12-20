@@ -87,11 +87,37 @@ const agentData = (() => {
     }
   }
 
+  // auditMatch applies the same filters as `perekat audit`: agent, device and
+  // action as case-insensitive substrings, decision exactly, an optional time
+  // range and free text over every field.
+  function auditMatch(e, f) {
+    f = f || {};
+    const has = (v, q) => !q || String(v || "").toLowerCase().includes(String(q).toLowerCase());
+    if (!has(e.client, f.agent)) return false;
+    if (!has(e.device, f.device)) return false;
+    if (!has(e.tool || e.action, f.action)) return false;
+    if (f.decision && String(e.decision || "").toLowerCase() !== String(f.decision).toLowerCase()) return false;
+    const at = Date.parse(e.ts || e.time);
+    if (f.since && !isNaN(at) && at < Date.parse(f.since)) return false;
+    if (f.until && !isNaN(at) && at > Date.parse(f.until)) return false;
+    if (f.text) {
+      const all = [e.client, e.tool, e.action, e.device, e.path, e.frame, e.decision, e.outcome, e.reason, e.error].join(" ").toLowerCase();
+      if (!all.includes(String(f.text).toLowerCase())) return false;
+    }
+    return true;
+  }
+
+  function auditFilter(rows, f) {
+    return (Array.isArray(rows) ? rows : []).filter((e) => auditMatch(e, f));
+  }
+
   return {
     approvals: () => call(["AgentApprovals"], "GET", "/agent/approvals"),
     decide: (id, decision) =>
       call(["DecideApproval"], "POST", "/agent/approvals/" + encodeURIComponent(id) + "/decide", { choice: decision }, [id, decision]),
     audit: () => call(["AgentAudit"], "GET", "/agent/audit"),
+    filterAudit: auditFilter,
+    matchAudit: auditMatch,
     tasks: () => call(["AgentTasks"], "GET", "/agent/tasks"),
     policy: () => call(["AgentPolicy"], "GET", "/agent/policy"),
     savePolicy: (policy) => call(["SaveAgentPolicy"], "PUT", "/agent/policy", policy),

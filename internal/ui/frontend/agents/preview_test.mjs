@@ -162,3 +162,21 @@ test("a desktop Ask unsubscribes even when it fails", async () => {
   assert.equal(answer.code, "model");
 });
 
+test("audit filters mirror the CLI", () => {
+  const data = loadData();
+  const rows = [
+    { ts: "2026-12-20T10:00:00Z", client: "claude-code", tool: "device_tap", device: "tablet", decision: "allow", frame: "f1" },
+    { ts: "2026-12-20T10:01:00Z", client: "cursor", tool: "fs_read", device: "phone", decision: "deny", reason: "outside roots" },
+    { ts: "2026-12-20T10:02:00Z", client: "claude-code", tool: "fs_write", device: "tablet", decision: "deny", error: "disk full" },
+  ];
+  assert.equal(data.filterAudit(rows, {}).length, 3);
+  assert.equal(data.filterAudit(rows, { agent: "CLAUDE" }).length, 2);
+  assert.equal(data.filterAudit(rows, { device: "phone" }).length, 1);
+  assert.equal(data.filterAudit(rows, { action: "device_" }).length, 1);
+  assert.equal(data.filterAudit(rows, { decision: "DENY" }).length, 2);
+  assert.equal(data.filterAudit(rows, { text: "outside" }).length, 1);
+  assert.equal(data.filterAudit(rows, { since: "2026-12-20T10:01:00Z", until: "2026-12-20T10:02:00Z" }).length, 2);
+  assert.equal(data.filterAudit(rows, { agent: "claude", decision: "deny" }).length, 1);
+  assert.equal(data.filterAudit(null, {}).length, 0);
+});
+

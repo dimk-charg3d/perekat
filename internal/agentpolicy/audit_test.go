@@ -63,8 +63,12 @@ func TestAuditAppendAndRead(t *testing.T) {
 	}
 }
 
-func TestAuditReadMissingIsEmpty(t *testing.T) {
-	a := &Audit{path: filepath.Join(t.TempDir(), "missing.jsonl")}
+func TestAuditReadEmpty(t *testing.T) {
+	a, err := OpenAudit(filepath.Join(t.TempDir(), "empty.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
 	got, err := a.Read(0, 10)
 	if err != nil {
 		t.Fatal(err)
