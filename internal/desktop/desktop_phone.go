@@ -12,8 +12,15 @@ import (
 	"github.com/charg3d/perekat/internal/phonehost"
 )
 
-// DownloadsDir returns the folder received files are saved to.
-func DownloadsDir() string { return phonehost.DownloadDir() }
+// DownloadsDir returns the folder received files are saved to. The
+// application reports it at startup; until then (and in tests) the temp
+// folder is used, because settings need an existing writable path.
+func DownloadsDir() string {
+	if dir := phonehost.DownloadDir(); dir != "" {
+		return dir
+	}
+	return os.TempDir()
+}
 
 // Notify shows a notification.
 func Notify(title, body string) {
