@@ -2,6 +2,8 @@ package screen
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/draw"
@@ -34,7 +36,11 @@ func Grid(bounds image.Rectangle, size int) []Tile {
 	if size <= 0 {
 		size = DefaultTile
 	}
-	var tiles []Tile
+	// The grid size is known before the loop, so the slice is made once: a
+	// growing slice copied every tile several times per frame.
+	cols := (bounds.Dx() + size - 1) / size
+	rows := (bounds.Dy() + size - 1) / size
+	tiles := make([]Tile, 0, cols*rows)
 	index := 0
 	for y := bounds.Min.Y; y < bounds.Max.Y; y += size {
 		for x := bounds.Min.X; x < bounds.Max.X; x += size {
@@ -63,12 +69,20 @@ func DiffTiles(prev, next image.Image, size int) ([]Tile, bool) {
 		return Grid(nb, size), true
 	}
 	grid := Grid(nb, size)
-	changed := make([]Tile, 0, len(grid))
+	changed := make([]Tile, 0, 8)
+	// One hasher and one row buffer serve every tile: a fresh hasher and a
+	// hex string per tile were millions of allocations per frame.
+	h := sha256.New()
+	row := make([]byte, 0, size*4)
+	before := make([]byte, 0, sha256.Size)
+	after := make([]byte, 0, sha256.Size)
 	for _, t := range grid {
-		before := hashRect(prev, t.Rect())
-		after := hashRect(next, t.Rect())
-		if before != after {
-			t.Hash = after
+		h.Reset()
+		before, row = hashRectDigest(h, prev, t.Rect(), row, before[:0])
+		h.Reset()
+		after, row = hashRectDigest(h, next, t.Rect(), row, after[:0])
+		if !bytes.Equal(before, after) {
+			t.Hash = hex.EncodeToString(after)
 			changed = append(changed, t)
 		}
 	}
