@@ -428,3 +428,30 @@ adb devices -l
 **Коммиты:** `72f8f7d` экран, `792ce32` adb, `2043d49` транспорт, `d319e0f` интеграция.
 
 **Осталось:** пуш не выполнялся; `ScreenCapture.Options` из Java не подключены.
+
+---
+
+## 10. Волна 3: результаты гейта
+
+**Дата:** 2026-12-21. **Ветка:** `design/platform-expansion`. **Состояние:** гейт зелёный.
+
+| Команда | Итог | Что было |
+|---|---|---|
+| `go vet ./internal/... ./cmd/...` | PASS | Падений не было. |
+| `go test -race ./internal/... -count=1` | PASS | Падений не было; пакеты `macros`, `swarm`, `compute`, `llm` проходят под `-race`. |
+| `go test -tags phone ./internal/...` | PASS | Падений не было. |
+| `GOOS=windows go build ./cmd/... ./internal/...` | PASS | Падений не было. |
+| `node internal/ui/frontend/agents/preview_test.mjs` | PASS | 14 из 14. |
+
+Волна пришла в рабочую копию уже зелёной: ни одна команда гейта не падала ни до, ни после интеграционного хвоста, так что чинить было нечего.
+
+**Интеграционный хвост: лимиты `perekat.caps` в планировщике compute.**
+
+- До: `internal/app` создавал менеджер через `compute.NewManager` без `SchedulerConfig`, то есть `MaxConcurrent = 0` (без ограничения). `perekat.caps` уже применялся для `MaxPacket` (link), `MaxStreams` и `StreamWindow` (`core/mux.go`), а `MaxTasks` не использовался нигде.
+- После: `schedulerFromLimits(core.DefaultLimits())` в `internal/app/compute.go` переводит `MaxTasks` в `SchedulerConfig.MaxConcurrent`, и `app.go` передаёт это в `compute.NewManagerConfig`. Очередь, CPU и память остаются без предела: в caps для них нет измерения, и придумывать его не стали.
+- Почему хватает локального предела: caps описывает то, что сторона может принять, поэтому для задачи, пришедшей от пира, действует предел получателя. Согласованный `min(local, remote)` не может быть больше локального, так что отдельный счётчик на каждого пира не нужен.
+- Регрессии: `TestSchedulerFromLimits` (маппинг и отсутствие выдуманных полей) и `TestComputeSchedulerUsesCapsTaskLimit` (менеджер, собранный как в демоне, отдаёт лимит в планировщик).
+
+**Коммиты:** `bafeac0` макросы, `e7b9e9d` batch/swarm (+ CLI), `d44eaa0` compute 2.0 и лимиты caps, `7d75dbd` локальный ИИ.
+
+**Осталось:** пуш не выполнялся. Кэш результатов и лимиты по рецептам в демоне не включены (`Config.Cache` и `SchedulerConfig.Recipes` пусты): нужна политика размера и значения из настроек, а не константы.
