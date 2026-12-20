@@ -81,10 +81,20 @@ func (env profileEnv) stderr() io.Writer {
 }
 
 func profileList(env profileEnv, args []string) error {
-	if len(args) != 0 {
-		return fmt.Errorf("usage: perekat profile list")
+	fs := flag.NewFlagSet("profile list", flag.ContinueOnError)
+	fs.SetOutput(env.stderr())
+	asJSON := fs.Bool("json", false, "print one JSON document")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	for _, p := range settings.Profiles() {
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: perekat profile list [--json]")
+	}
+	list := settings.Profiles()
+	if *asJSON {
+		return jsonResult(env.stdout(), "profile list", list, nil)
+	}
+	for _, p := range list {
 		fmt.Fprintf(env.stdout(), "%-12s %s\n", p.Name, p.Description)
 	}
 	return nil

@@ -36,6 +36,7 @@ func mcpCommand(args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	httpAddr := fs.String("http", "", "serve MCP over Streamable HTTP on this localhost address, e.g. 127.0.0.1:8717")
+	asJSON := fs.Bool("json", false, "print one JSON document (with doctor)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -45,8 +46,13 @@ func mcpCommand(args []string) error {
 	}
 	if fs.NArg() == 1 && fs.Arg(0) == "doctor" {
 		path, _ := ipc.SocketPath()
-		fmt.Println("socket:", path)
 		list, err := client.Devices()
+		if *asJSON {
+			return emitJSON("mcp doctor", map[string]any{
+				"socket": path, "reachable": err == nil, "devices": len(list),
+			}, err)
+		}
+		fmt.Println("socket:", path)
 		if err != nil {
 			return err
 		}
@@ -62,7 +68,7 @@ func mcpCommand(args []string) error {
 		return server.Run(context.Background())
 	}
 	if !strings.Contains(*httpAddr, ":") {
-		return fmt.Errorf("--http needs host:port, e.g. 127.0.0.1:8717")
+		return fmt.Errorf("--http wants an address like 127.0.0.1:8717 (host:port)")
 	}
 	dir, err := identity.Dir()
 	if err != nil {

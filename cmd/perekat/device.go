@@ -46,7 +46,7 @@ func parseScreenArgs(args []string) (screenOptions, error) {
 		return screenOptions{}, fmt.Errorf("unexpected argument %q\n%s", fs.Arg(0), usage)
 	}
 	if opts.Width < 0 {
-		return screenOptions{}, fmt.Errorf("width must not be negative")
+		return screenOptions{}, fmt.Errorf("--width must be 0 or more (0 keeps the daemon's default size)")
 	}
 	switch strings.ToLower(opts.Format) {
 	case "png":

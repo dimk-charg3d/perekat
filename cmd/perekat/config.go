@@ -19,16 +19,16 @@ const configUsage = `usage: perekat config <command> [flags]
 Read, compare and move the per-user configuration without the daemon.
 
 Commands:
-  export [--file PATH] [-o FILE] [--no-mask]
+  export [--file PATH] [-o FILE] [--no-mask] [--json]
                              print the settings as JSON; secrets are masked
-  import [--replace] [--drop-masked] [--file PATH] FILE
+  import [--replace] [--drop-masked] [--file PATH] [--json] FILE
                              merge FILE into the settings; --replace drops
                              keys FILE does not have, --drop-masked writes
                              [redacted] over existing secrets
-  diff [--file PATH] [--no-mask] FILE [OTHER]
+  diff [--file PATH] [--no-mask] [--json] FILE [OTHER]
                              show what differs between the settings and FILE,
                              or between two files
-  validate [--settings] [--file PATH] [FILE]
+  validate [--settings] [--file PATH] [--json] [FILE]
                              check the JSON and the settings schema
 
 Flags come before the file arguments.
@@ -121,11 +121,12 @@ func loadExisting(path string) (settings.Config, error) {
 func configExport(env configEnv, args []string) error {
 	fs, file, noMask, _ := env.flags("config export")
 	out := fs.String("o", "", "write to this file instead of stdout")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return fmt.Errorf("usage: perekat config export [--file PATH] [-o FILE] [--no-mask]")
+		return fmt.Errorf("usage: perekat config export [--file PATH] [-o FILE] [--no-mask] [--json]")
 	}
 	path := env.path(*file)
 	cfg, err := loadExisting(path)
@@ -141,6 +142,9 @@ func configExport(env configEnv, args []string) error {
 		return err
 	}
 	if *out == "" {
+		if *asJSON {
+			return jsonResult(env.stdout(), "config export", exported, nil)
+		}
 		_, err = env.stdout().Write(data)
 		return err
 	}
@@ -151,11 +155,12 @@ func configImport(env configEnv, args []string) error {
 	fs, file, _, _ := env.flags("config import")
 	replace := fs.Bool("replace", false, "drop keys the imported file does not have")
 	dropMasked := fs.Bool("drop-masked", false, "write [redacted] over existing secrets")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: perekat config import [--replace] [--drop-masked] [--file PATH] FILE")
+		return fmt.Errorf("usage: perekat config import [--replace] [--drop-masked] [--file PATH] [--json] FILE")
 	}
 	source := fs.Arg(0)
 	src, err := loadExisting(source)
@@ -185,6 +190,12 @@ func configImport(env configEnv, args []string) error {
 	if *replace {
 		verb = "replaced"
 	}
+	if *asJSON {
+		return jsonResult(env.stdout(), "config import", map[string]any{
+			"source": source, "path": path, "replace": *replace,
+			"merged": len(report.Set), "kept": nonNil(report.Kept), "dropped": nonNil(report.Dropped),
+		}, nil)
+	}
 	fmt.Fprintf(env.stdout(), "%s %d value(s) from %s into %s\n", verb, len(report.Set), source, path)
 	if len(report.Kept) > 0 {
 		fmt.Fprintf(env.stdout(), "kept %d masked value(s): %s\n", len(report.Kept), strings.Join(report.Kept, ", "))
@@ -197,11 +208,12 @@ func configImport(env configEnv, args []string) error {
 
 func configDiff(env configEnv, args []string) error {
 	fs, file, noMask, _ := env.flags("config diff")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 || fs.NArg() > 2 {
-		return fmt.Errorf("usage: perekat config diff [--file PATH] [--no-mask] FILE [OTHER]")
+		return fmt.Errorf("usage: perekat config diff [--file PATH] [--no-mask] [--json] FILE [OTHER]")
 	}
 	leftPath := env.path(*file)
 	rightPath := fs.Arg(0)
@@ -219,6 +231,14 @@ func configDiff(env configEnv, args []string) error {
 	changes := left.Diff(right)
 	if !*noMask {
 		changes = left.MaskedDiff(right)
+	}
+	if *asJSON {
+		if changes == nil {
+			changes = []settings.Change{}
+		}
+		return jsonResult(env.stdout(), "config diff", map[string]any{
+			"left": leftPath, "right": rightPath, "same": len(changes) == 0, "changes": changes,
+		}, nil)
 	}
 	if len(changes) == 0 {
 		fmt.Fprintf(env.stdout(), "%s and %s are the same\n", leftPath, rightPath)
@@ -240,11 +260,12 @@ func configDiff(env configEnv, args []string) error {
 
 func configValidate(env configEnv, args []string) error {
 	fs, file, _, isSettings := env.flags("config validate")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 1 {
-		return fmt.Errorf("usage: perekat config validate [--settings] [--file PATH] [FILE]")
+		return fmt.Errorf("usage: perekat config validate [--settings] [--file PATH] [--json] [FILE]")
 	}
 	path := env.path(*file)
 	if fs.NArg() == 1 {
@@ -252,18 +273,37 @@ func configValidate(env configEnv, args []string) error {
 	}
 	cfg, err := loadExisting(path)
 	if err != nil {
+		if *asJSON {
+			return jsonResult(env.stdout(), "config validate", map[string]any{"path": path, "valid": false}, err)
+		}
 		return err
 	}
 	schema := settings.Schema{Settings: *isSettings || filepath.Base(path) == "modules.json"}
 	if err := cfg.Validate(schema); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		err = fmt.Errorf("%s: %w", path, err)
+		if *asJSON {
+			return jsonResult(env.stdout(), "config validate", map[string]any{"path": path, "valid": false}, err)
+		}
+		return err
 	}
 	namespaces := 0
 	if modules, ok := cfg["modules"].(map[string]any); ok {
 		namespaces = len(modules)
 	}
+	if *asJSON {
+		return jsonResult(env.stdout(), "config validate", map[string]any{"path": path, "valid": true, "namespaces": namespaces}, nil)
+	}
 	fmt.Fprintf(env.stdout(), "%s: valid (%d namespace(s))\n", path, namespaces)
 	return nil
+}
+
+// nonNil turns a nil string slice into an empty one, so JSON has [] and not
+// null for a list that is simply empty.
+func nonNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
 }
 
 // showValue prints a JSON value on one line.

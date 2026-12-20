@@ -114,7 +114,7 @@ func runBatch(ctx context.Context, cfg batchConfig, args []string) error {
 		return nil
 	}
 	if cfg.SettingsPath == "" {
-		return errors.New("batch: no settings file")
+		return errors.New("batch needs a settings file for device aliases and tags")
 	}
 	op, rest := args[0], args[1:]
 	reg, err := swarm.OpenRegistry(cfg.SettingsPath)

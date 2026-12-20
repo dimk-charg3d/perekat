@@ -23,12 +23,12 @@ const macroUsage = `usage: perekat macro <command>
 Commands:
   list   [--dir D] [--json]                    show the stored macros
   record <name> [--from FILE] [--device D] [--dir D] [--repeat N]
-         [--description TEXT] [--force]         record steps into a macro
+         [--description TEXT] [--force] [--json]   record steps into a macro
   run <name> [--device D] [--dir D] [--repeat N] [--timeout 30s]
          [--max-steps N] [--max-time 10m] [--dry-run] [--shots DIR]
-         [--no-screenshot]                     replay a macro on a device
+         [--no-screenshot] [--json]             replay a macro on a device
   export <name> [--dir D] [--format json|yaml] [-o FILE]
-  import <file> [--dir D] [--format auto|json|yaml] [--name NAME] [--force]
+  import <file> [--dir D] [--format auto|json|yaml] [--name NAME] [--force] [--json]
 
 Recording reads one step per line (or a whole file with --from):
   tap X Y
@@ -66,7 +66,7 @@ func macroCommand(args []string) error {
 		return nil
 	default:
 		fmt.Fprint(os.Stderr, macroUsage)
-		return fmt.Errorf("unknown macro command %q", args[0])
+		return fmt.Errorf("unknown macro command %q (want list, record, run, export or import)", args[0])
 	}
 }
 
@@ -153,6 +153,7 @@ func macroRecord(args []string) error {
 	description := fs.String("description", "", "what the macro does")
 	from := fs.String("from", "", "read the steps from this file instead of stdin")
 	force := fs.Bool("force", false, "overwrite a macro with the same name")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -193,6 +194,9 @@ func macroRecord(args []string) error {
 	if err := store.Save(m); err != nil {
 		return err
 	}
+	if *asJSON {
+		return jsonResult(os.Stdout, "macro record", m, nil)
+	}
 	fmt.Printf("recorded %q: %d step(s) in %s\n", m.Name, len(m.Steps), store.Dir)
 	return nil
 }
@@ -229,7 +233,7 @@ func readRecordSteps(r io.Reader) ([]macros.Step, error) {
 		return nil, err
 	}
 	if len(steps) == 0 {
-		return nil, errors.New("no steps recorded")
+		return nil, errors.New(`no steps were recorded; type steps like "tap 10 20" or pass --from FILE`)
 	}
 	return steps, nil
 }
@@ -250,6 +254,7 @@ func macroRun(args []string) error {
 	dryRun := fs.Bool("dry-run", false, "check and print the steps without touching a device")
 	shots := fs.String("shots", ".", "where failure screenshots and unnamed screenshots go")
 	noShot := fs.Bool("no-screenshot", false, "do not take a screenshot when a step fails")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -274,6 +279,12 @@ func macroRun(args []string) error {
 		return err
 	}
 	if *dryRun {
+		if *asJSON {
+			return jsonResult(os.Stdout, "macro run", map[string]any{
+				"macro": m, "dryRun": true,
+				"device": deviceOrAny(m.Device), "repeats": m.Repeats(),
+			}, nil)
+		}
 		fmt.Printf("macro %q: %d step(s), repeat %d, device %s\n", m.Name, len(m.Steps), m.Repeats(), deviceOrAny(m.Device))
 		for i, step := range m.Steps {
 			bound := ""
@@ -285,7 +296,7 @@ func macroRun(args []string) error {
 		return nil
 	}
 	if m.Device == "" {
-		return errors.New("the macro names no device; pass --device")
+		return errors.New("this macro names no device; pass --device <name> (see `perekat devices`)")
 	}
 	client, err := ipc.NewClient()
 	if err != nil {
@@ -299,6 +310,17 @@ func macroRun(args []string) error {
 		NoScreenshot:  *noShot,
 	})
 	res, err := runner.Run(context.Background(), m)
+	if *asJSON {
+		outputs := make([]map[string]any, len(res.Outputs))
+		for i, out := range res.Outputs {
+			outputs[i] = map[string]any{"index": out.Index, "op": out.Op, "output": out.Output}
+		}
+		return jsonResult(os.Stdout, "macro run", map[string]any{
+			"steps": res.Steps, "repeats": res.Repeats,
+			"durationMs": res.Duration.Milliseconds(),
+			"outputs":    outputs, "screenshot": res.Screenshot,
+		}, err)
+	}
 	for _, out := range res.Outputs {
 		if out.Output != "" {
 			fmt.Printf("[%d %s] %s\n", out.Index, out.Op, out.Output)
@@ -361,6 +383,7 @@ func macroImport(args []string) error {
 	formatName := fs.String("format", "auto", "auto, json or yaml")
 	name := fs.String("name", "", "store it under this name instead of the one in the document")
 	force := fs.Bool("force", false, "overwrite a macro with the same name")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -401,6 +424,9 @@ func macroImport(args []string) error {
 	}
 	if err := store.Save(m); err != nil {
 		return err
+	}
+	if *asJSON {
+		return jsonResult(os.Stdout, "macro import", m, nil)
 	}
 	fmt.Printf("imported %q: %d step(s) into %s\n", m.Name, len(m.Steps), store.Dir)
 	return nil

@@ -26,7 +26,6 @@ import (
 	"github.com/charg3d/perekat/internal/ipc"
 	"github.com/charg3d/perekat/internal/phone"
 	"github.com/charg3d/perekat/internal/ui"
-	"github.com/charg3d/perekat/internal/version"
 )
 
 const usage = `perekat links Arch and Windows machines on a local network.
@@ -59,7 +58,11 @@ Usage:
   perekat audit <tail|search|export|verify>   read the agent audit journal
   perekat config <export|import|diff|validate>   read, compare and move the configuration
   perekat profile <list|show|apply>   named presets of the agent configuration
+  perekat completion <shell>   print a bash, zsh or fish completion script
   perekat version           show the version
+
+Most commands accept --json for one machine-readable document
+(version, command, data or error).
 
 For AI agents:
   perekat mcp               serve this device's network as MCP tools over stdio
@@ -71,7 +74,7 @@ For AI agents:
   perekat mcp test [<client>] [--json]   check the config and the server end to end
 
 Local AI, offline:
-  perekat ask [-device <id>] [-model <name>] "<question>"
+  perekat ask [-device <id>] [-model <name>] [--json] "<question>"
                             ask a local model, optionally about a device
   perekat llm doctor        check for a local model server (Ollama, llama.cpp, LM Studio)
   perekat agent policy [read-only|workspace|interactive]
@@ -94,44 +97,40 @@ func main() {
 	var err error
 	switch cmd, args := os.Args[1], os.Args[2:]; {
 	case cmd == "version" || cmd == "--version":
-		fmt.Println("perekat", version.Version)
+		err = versionCommand(args)
 	case cmd == "daemon":
 		err = daemon(args)
 	case cmd == "phone":
 		// Not for people: this is how the Android application starts the daemon.
 		err = phoneDaemon(args)
-	case cmd == "devices" && len(args) == 0:
-		err = devices()
+	case cmd == "devices":
+		err = devicesCommand(args)
 	case cmd == "doctor":
 		err = doctorCommand(args)
-	case cmd == "refresh" && len(args) == 0:
-		err = withClient(func(c *ipc.Client) error { return c.Refresh() })
-	case cmd == "pair" && (len(args) == 1 || len(args) == 2):
-		key := ""
-		if len(args) == 2 {
-			key = args[1]
-		}
-		err = pair(args[0], key)
-	case cmd == "unpair" && len(args) == 1:
-		err = unpair(args[0])
-	case cmd == "remote" && len(args) == 1:
-		err = remote(args[0])
-	case cmd == "send" && len(args) >= 2:
-		err = send(args[0], args[1:])
-	case cmd == "run" && (len(args) == 1 || len(args) == 2):
-		err = run(args[0], args[1:])
-	case cmd == "commands" && len(args) == 0:
-		err = commands()
+	case cmd == "refresh":
+		err = refreshCommand(args)
+	case cmd == "pair":
+		err = pairCommand(args)
+	case cmd == "unpair":
+		err = unpairCommand(args)
+	case cmd == "remote":
+		err = remoteCommand(args)
+	case cmd == "send":
+		err = sendCommand(args)
+	case cmd == "run":
+		err = runCommand(args)
+	case cmd == "commands":
+		err = commandsCommand(args)
 	case cmd == "relay":
-		err = relayCommand(args)
-	case cmd == "ping" && len(args) == 1:
-		err = withClient(func(c *ipc.Client) error { return c.Ping(args[0]) })
-	case cmd == "ring" && len(args) == 1:
-		err = withClient(func(c *ipc.Client) error { return c.Ring(args[0]) })
+		err = relayJSONCommand(args)
+	case cmd == "ping":
+		err = pingCommand(args)
+	case cmd == "ring":
+		err = ringCommand(args)
 	case cmd == "screen":
-		err = screenCommand(args)
+		err = screenJSONCommand(args)
 	case cmd == "gesture":
-		err = gestureCommand(args)
+		err = gestureJSONCommand(args)
 	case cmd == "batch":
 		err = batchCommand(args)
 	case cmd == "macro":
@@ -152,6 +151,8 @@ func main() {
 		err = configCommand(args)
 	case cmd == "profile":
 		err = profileCommand(args)
+	case cmd == "completion":
+		err = completionCommand(args)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -429,7 +430,7 @@ func run(device string, command []string) error {
 			}
 			return nil
 		}
-		return fmt.Errorf("no device named %q", device)
+		return fmt.Errorf("no device named %q; run `perekat devices` to see the names", device)
 	})
 }
 
@@ -507,7 +508,7 @@ func phoneDaemon(args []string) error {
 	fs.Parse(args)
 	phone.SetNetworks(strings.Split(*nets, ","))
 	if *dir == "" || *downloads == "" {
-		return fmt.Errorf("phone needs -dir and -downloads")
+		return fmt.Errorf("phone mode needs two folders: -dir (the app's private folder) and -downloads (where received files go)")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

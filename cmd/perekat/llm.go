@@ -39,6 +39,7 @@ func askCommand(args []string) error {
 	fs.StringVar(&flags.endpoint, "endpoint", "", "the local model server, e.g. http://127.0.0.1:8080")
 	fs.BoolVar(&flags.allowLAN, "allow-lan", false, "allow a model server outside this machine")
 	fs.DurationVar(&flags.timeout, "timeout", app.DefaultAskTimeout, "how long to wait for the answer")
+	asJSON := fs.Bool("json", false, "print one JSON document instead of the streamed answer")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -75,7 +76,16 @@ func askCommand(args []string) error {
 		fmt.Fprintln(os.Stderr, hint)
 	}
 	fmt.Fprintf(os.Stderr, "perekat: %s on %s\n", ai.Model, ai.Provider.BaseURL())
-	answer, err := ai.Ask(ctx, question, nil, func(s string) { fmt.Print(s) })
+	answer, err := ai.Ask(ctx, question, nil, func(s string) {
+		if !*asJSON {
+			fmt.Print(s)
+		}
+	})
+	if *asJSON {
+		return emitJSON("ask", map[string]any{
+			"question": question, "answer": answer, "model": ai.Model,
+		}, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -158,6 +168,7 @@ func llmDoctor(args []string) error {
 	fs.StringVar(&flags.model, "model", "", "check that this model is served")
 	fs.StringVar(&flags.endpoint, "endpoint", "", "check this server instead of the usual local ports")
 	fs.BoolVar(&flags.allowLAN, "allow-lan", false, "allow a model server outside this machine")
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -168,6 +179,9 @@ func llmDoctor(args []string) error {
 		Model:    flags.model,
 		AllowLAN: flags.allowLAN,
 	})
+	if *asJSON {
+		return emitJSON("llm doctor", map[string]any{"ok": err == nil, "lines": lines}, err)
+	}
 	for _, line := range lines {
 		fmt.Println(line)
 	}

@@ -33,7 +33,11 @@ func doctorCommand(args []string) error {
 		return fmt.Errorf("usage: perekat doctor [--json] [--fix] [--check id,...] [--list]")
 	}
 	if *list {
-		for _, id := range doctorcheck.IDs() {
+		ids := doctorcheck.IDs()
+		if *asJSON {
+			return jsonResult(os.Stdout, "doctor list", ids, nil)
+		}
+		for _, id := range ids {
 			fmt.Println(id)
 		}
 		return nil

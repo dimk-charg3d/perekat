@@ -254,11 +254,11 @@ func readTokenSecret() (string, error) {
 	fmt.Fprintln(os.Stderr, "capability secret (or set PEREKAT_TOKEN):")
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil && line == "" {
-		return "", fmt.Errorf("read secret: %w", err)
+		return "", fmt.Errorf("could not read the capability secret from stdin: %w", err)
 	}
 	secret := strings.TrimSpace(line)
 	if secret == "" {
-		return "", fmt.Errorf("no secret given")
+		return "", fmt.Errorf("no capability secret was given; set PEREKAT_TOKEN or paste the secret on stdin")
 	}
 	return secret, nil
 }

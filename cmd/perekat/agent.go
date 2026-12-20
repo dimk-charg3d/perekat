@@ -29,11 +29,12 @@ func agentCommand(args []string) error {
 func agentPolicy(args []string) error {
 	fs := flag.NewFlagSet("agent policy", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	asJSON := fs.Bool("json", false, "print one JSON document")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 1 {
-		return fmt.Errorf("usage: perekat agent policy [read-only|workspace|interactive]")
+		return fmt.Errorf("usage: perekat agent policy [--json] [read-only|workspace|interactive]")
 	}
 	var profile agentpolicy.Profile
 	if fs.NArg() == 1 {
@@ -47,19 +48,34 @@ func agentPolicy(args []string) error {
 	defer cancel()
 	client, err := ipc.NewClient()
 	if err != nil {
+		if *asJSON {
+			return emitJSON("agent policy", nil, err)
+		}
 		return err
 	}
 	if profile == "" {
 		p, err := client.AgentPolicy(ctx)
 		if err != nil {
+			if *asJSON {
+				return emitJSON("agent policy", nil, err)
+			}
 			return err
+		}
+		if *asJSON {
+			return emitJSON("agent policy", p, nil)
 		}
 		printPolicy(p)
 		return nil
 	}
 	p, err := client.SaveAgentPolicy(ctx, ipc.AgentPolicy{Policy: string(profile)})
 	if err != nil {
+		if *asJSON {
+			return emitJSON("agent policy", nil, err)
+		}
 		return err
+	}
+	if *asJSON {
+		return emitJSON("agent policy", p, nil)
 	}
 	printPolicy(p)
 	return nil
