@@ -73,7 +73,13 @@ func CollectPasteTree(ctx context.Context, root Entry, list func(path string) ([
 			if !SafeEntryName(child.Name) {
 				return fmt.Errorf("the device sent an unsafe file name %q", child.Name)
 			}
-			if err := walk(child, append(append([]string{}, rel...), child.Name), depth+1); err != nil {
+			// One exact-size copy per item: the stored path must not share
+			// its backing array with the walk, and appending to a copy would
+			// allocate twice (the copy, then the growth past its length).
+			childRel := make([]string, len(rel)+1)
+			copy(childRel, rel)
+			childRel[len(rel)] = child.Name
+			if err := walk(child, childRel, depth+1); err != nil {
 				return err
 			}
 		}

@@ -35,6 +35,13 @@ func (b *benchStream) Service() string             { return fsService }
 func (b *benchStream) Reset(error) error           { return nil }
 func (b *benchStream) CloseWrite() error           { return nil }
 
+// discardStream is a benchStream whose answers are dropped instead of kept in
+// a growing buffer: a benchmark measures the server, not the collection of its
+// output, and the buffer otherwise dominates the allocation profile.
+type discardStream struct{ *benchStream }
+
+func (d discardStream) Write(p []byte) (int, error) { return len(p), nil }
+
 // newBenchCore builds a Core for benchmarks. It mirrors newTestCore, which
 // takes a *testing.T and cannot be reused from a benchmark.
 func newBenchCore(b *testing.B) *Core {
@@ -120,7 +127,7 @@ func BenchmarkFSStreamRead(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				s := &benchStream{in: bytes.NewReader(line)}
+				s := discardStream{&benchStream{in: bytes.NewReader(line)}}
 				if err := c.serveFSStream(context.Background(), nil, s); err != nil {
 					b.Fatal(err)
 				}
@@ -150,7 +157,7 @@ func BenchmarkFSStreamWrite(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		s := &benchStream{in: bytes.NewReader(line)}
+		s := discardStream{&benchStream{in: bytes.NewReader(line)}}
 		if err := c.serveFSStream(context.Background(), nil, s); err != nil {
 			b.Fatal(err)
 		}

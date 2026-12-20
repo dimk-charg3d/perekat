@@ -72,6 +72,12 @@ var fsReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(emptyRead
 // one-off huge write should not pin its buffer for the life of the stream.
 const fsLineKeep = 1 << 20
 
+// fsLines reuses the request-line buffer across streams. It starts empty and
+// keeps whatever a stream grew: a small request stays small, a 512 KiB write
+// (about 700 KiB of base64 JSON) pays for its buffer once per process instead
+// of once per connection.
+var fsLines = sync.Pool{New: func() any { return new([]byte) }}
+
 // registerFSStream makes the file service reachable on a mux. The service is
 // authorized by the same policy as the packet path: serveFS applies file
 // access, per-device settings, shares and protected paths to every request.
@@ -90,12 +96,25 @@ func (c *Core) serveFSStream(ctx context.Context, l *link.Link, s stream.Stream)
 		br.Reset(emptyReader{}) // drop the stream, keep the buffer
 		fsReaders.Put(br)
 	}()
+	lineBuf := fsLines.Get().(*[]byte)
+	line := (*lineBuf)[:0]
+	defer func() {
+		// Keep the buffer for the next stream unless one request made it
+		// bigger than fsLineKeep. A failed read may have dropped the slice; the
+		// pool entry still holds the previous one.
+		if cap(line) > fsLineKeep {
+			return
+		}
+		if cap(line) > 0 {
+			*lineBuf = line
+		}
+		fsLines.Put(lineBuf)
+	}()
 	enc := json.NewEncoder(s)
 	peer := ""
 	if l != nil {
 		peer = l.Peer.DeviceID
 	}
-	var line []byte
 	for {
 		var err error
 		line, err = readStreamLineInto(br, maxStreamHeader, line)
