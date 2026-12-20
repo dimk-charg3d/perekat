@@ -444,10 +444,46 @@ func TestTextEncodesSpacesAndRefusesShellSyntax(t *testing.T) {
 	}
 }
 
+// `input text` cannot type Unicode faithfully: a Cyrillic or emoji rune would
+// be dropped or turned into another character. An honest refusal is better
+// than mojibake, and nothing reaches the device.
+func TestTextRefusesUnicodeInsteadOfMojibake(t *testing.T) {
+	c := fakeADB(t, recordArgs)
+	for _, text := range []string{"привет", "日本語", "😀", "café"} {
+		err := c.Text(context.Background(), "abc", text)
+		if !errors.Is(err, ErrUnsupportedText) {
+			t.Fatalf("Text(%q) = %v, want ErrUnsupportedText", text, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(c.Path), "args.log")); err == nil {
+		t.Fatal("a refused text was still sent to adb")
+	}
+}
+
+// A capture can address a secondary display, which a helper may create.
+func TestCaptureFromDisplay(t *testing.T) {
+	pngPath := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(pngPath, testPNG(t, 40, 20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := fakeADB(t, recordArgs+`cat '`+pngPath+`'
+`)
+	data, err := c.Capture(context.Background(), "abc", CaptureOptions{MaxWidth: 10, Format: "png", Display: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil || cfg.Width != 10 {
+		t.Fatalf("capture = %+v, %v", cfg, err)
+	}
+	if args := readArgs(t, c); !strings.Contains(args, "-s abc exec-out screencap -d 2 -p") {
+		t.Fatalf("adb args = %q", args)
+	}
+}
+
 func TestUITreeDumpsAndReads(t *testing.T) {
 	c := fakeADB(t, `case "$*" in
   *uiautomator*) echo "UI hierarchy dumped" ;;
-  *"cat /sdcard/perekat-window-dump.xml"*) echo '<hierarchy><node text="ok"/></hierarchy>' ;;
+  *"cat /sdcard/perekat-window-"*) echo '<hierarchy><node text="ok"/></hierarchy>' ;;
   *"rm -f"*) echo removed ;;
 esac
 `)
@@ -457,6 +493,33 @@ esac
 	}
 	if !strings.Contains(string(tree), `<node text="ok"/>`) {
 		t.Fatalf("tree = %q", tree)
+	}
+}
+
+// Two dumps on one device must not share a file: the second would overwrite
+// the first between its dump and its read.
+func TestUITreeUsesAFreshPath(t *testing.T) {
+	c := fakeADB(t, recordArgs+`case "$*" in
+  *uiautomator*) echo dumped ;;
+  *) echo '<hierarchy/>' ;;
+esac
+`)
+	for i := 0; i < 2; i++ {
+		if _, err := c.UITree(context.Background(), "abc"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(readArgs(t, c), "\n") {
+		fields := strings.Fields(line)
+		for i, f := range fields {
+			if f == "dump" && i+1 < len(fields) {
+				seen[fields[i+1]] = true
+			}
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("dump paths = %v, want two different ones", seen)
 	}
 }
 

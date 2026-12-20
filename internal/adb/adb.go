@@ -9,6 +9,8 @@ package adb
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -308,6 +310,9 @@ type CaptureOptions struct {
 	Format string
 	// Quality is the JPEG quality, 1 to 100; zero means 80.
 	Quality int
+	// Display is the display to capture, 0 for the default one. A secondary
+	// display id is only meaningful when the device has one.
+	Display int
 }
 
 // DefaultCaptureWidth is the widest screenshot returned when none is asked.
@@ -320,7 +325,12 @@ const MaxCapturePixels = 40 << 20
 // Capture takes a screenshot of a device and returns it resized and encoded
 // as asked.
 func (c *Client) Capture(ctx context.Context, serial string, opt CaptureOptions) ([]byte, error) {
-	raw, err := c.run(ctx, serial, "exec-out", "screencap", "-p")
+	args := []string{"exec-out", "screencap"}
+	if opt.Display > 0 {
+		args = append(args, "-d", strconv.Itoa(opt.Display))
+	}
+	args = append(args, "-p")
+	raw, err := c.run(ctx, serial, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -467,9 +477,19 @@ func (c *Client) Key(ctx context.Context, serial, name string) error {
 	return err
 }
 
+// ErrUnsupportedText says that `adb shell input text` cannot type the text
+// unchanged. It is a refusal, not a partial entry: nothing is sent.
+var ErrUnsupportedText = errors.New("adb: text that adb shell input cannot type")
+
 // safeText reports whether text can be typed through `adb shell input text`
-// without the device shell reading any of it as syntax.
+// without the device shell reading any of it as syntax. Only ASCII is safe:
+// `input text` turns characters into key events, and a character outside the
+// device keyboard's map would be dropped or typed as something else, which is
+// worse than an honest refusal.
 func safeText(r rune) bool {
+	if r < 0x20 || r > 0x7e {
+		return false
+	}
 	if unicode.IsLetter(r) || unicode.IsDigit(r) {
 		return true
 	}
@@ -477,7 +497,9 @@ func safeText(r rune) bool {
 }
 
 // Text types text into the focused field. Spaces become %s, the escape
-// `input text` uses; anything the device shell could interpret is refused.
+// `input text` uses; anything the device shell could interpret, and anything
+// outside ASCII, is refused with ErrUnsupportedText. For Cyrillic or other
+// Unicode on a phone, the accessibility service sets the field text directly.
 func (c *Client) Text(ctx context.Context, serial, text string) error {
 	if text == "" {
 		return errors.New("adb: empty text")
@@ -488,7 +510,7 @@ func (c *Client) Text(ctx context.Context, serial, text string) error {
 	var b strings.Builder
 	for _, r := range text {
 		if !safeText(r) {
-			return fmt.Errorf("adb: text contains %q, which cannot be typed safely", r)
+			return fmt.Errorf("%w: %q; use the accessibility service or the clipboard", ErrUnsupportedText, r)
 		}
 		if r == ' ' {
 			b.WriteString("%s")
@@ -500,22 +522,30 @@ func (c *Client) Text(ctx context.Context, serial, text string) error {
 	return err
 }
 
-// uiDumpPath is where uiautomator writes the tree before it is read back.
-// It is a constant, so no caller text reaches the device shell.
-const uiDumpPath = "/sdcard/perekat-window-dump.xml"
+// uiDumpPath returns a fresh path for one uiautomator dump. A fixed path
+// would let two calls on one device, or two devices sharing a mount, overwrite
+// each other's tree between the dump and the read.
+func uiDumpPath() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("/sdcard/perekat-window-%d.xml", time.Now().UnixNano())
+	}
+	return "/sdcard/perekat-window-" + hex.EncodeToString(raw[:]) + ".xml"
+}
 
 // UITree returns the accessibility tree of the current screen as the XML
 // uiautomator dumps.
 func (c *Client) UITree(ctx context.Context, serial string) ([]byte, error) {
-	if _, err := c.run(ctx, serial, "shell", "uiautomator", "dump", uiDumpPath); err != nil {
+	path := uiDumpPath()
+	if _, err := c.run(ctx, serial, "shell", "uiautomator", "dump", path); err != nil {
 		return nil, err
 	}
-	out, err := c.run(ctx, serial, "exec-out", "cat", uiDumpPath)
+	out, err := c.run(ctx, serial, "exec-out", "cat", path)
 	if err != nil {
 		return nil, err
 	}
 	// The dump is a temporary file on the device; a failure to remove it must
 	// not hide the tree that was read.
-	_, _ = c.run(ctx, serial, "shell", "rm", "-f", uiDumpPath)
+	_, _ = c.run(ctx, serial, "shell", "rm", "-f", path)
 	return out, nil
 }
