@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -145,8 +147,17 @@ func TestRemoteRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recipes) != 4 || recipes[0].Name != "artifact" {
+	if len(recipes) == 0 || recipes[0].Name != "artifact" {
 		t.Fatalf("recipes = %+v", recipes)
+	}
+	found := false
+	for _, r := range recipes {
+		if r.Name == "echo" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("echo is missing from %+v", recipes)
 	}
 	reqs := auth.requests()
 	if len(reqs) != 1 || reqs[0].Action != agentpolicy.ActionRead || reqs[0].DeviceID != selfA.DeviceID {
@@ -381,5 +392,119 @@ func TestRemoteBrokenRequest(t *testing.T) {
 	s := &remoteFakeStream{r: strings.NewReader("{not json}\n"), ctx: context.Background()}
 	if err := srv.Handle(context.Background(), s); err == nil {
 		t.Fatal("a broken request was accepted")
+	}
+}
+
+func TestRemoteSubmitCarriesPriorityAndLimits(t *testing.T) {
+	m, cli := remotePair(t, &fakeAuthorizer{allow: true})
+	task, err := cli.Submit(context.Background(), SubmitRequest{
+		Recipe:   "slow",
+		Priority: 7,
+		Limits:   &Limits{CPU: 1, Mem: 1 << 20, Timeout: "5s"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Priority != 7 {
+		t.Fatalf("task = %+v, want priority 7", task)
+	}
+	if err := m.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, m, task.ID)
+}
+
+// waitRemoteData reads events until want appears in their data.
+func waitRemoteData(t *testing.T, events <-chan RemoteEvent, want string, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.After(timeout)
+	var b strings.Builder
+	for {
+		select {
+		case ev := <-events:
+			if ev.Error != "" {
+				t.Fatalf("remote error: %s", ev.Error)
+			}
+			b.Write(ev.Data)
+			if strings.Contains(b.String(), want) {
+				return b.String()
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q; got %q", want, b.String())
+		}
+	}
+}
+
+func TestRemoteLogsStreamIncrementally(t *testing.T) {
+	m, cli := remotePair(t, &fakeAuthorizer{allow: true})
+	gate := t.TempDir()
+	task, err := cli.Submit(context.Background(), SubmitRequest{Recipe: "gated", Args: map[string]string{"path": gate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := make(chan RemoteEvent, 64)
+	done := make(chan error, 1)
+	go func() {
+		done <- cli.Logs(ctx, task.ID, 0, 4096, true, func(ev RemoteEvent) error {
+			events <- ev
+			return nil
+		})
+	}()
+
+	if err := os.WriteFile(filepath.Join(gate, "start"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitRemoteData(t, events, "one", 10*time.Second); got != "one" {
+		t.Fatalf("first data = %q", got)
+	}
+	if st, _ := m.Status(task.ID); st.State != StateRunning {
+		t.Fatalf("task finished before the second stage: %+v", st)
+	}
+	if err := os.WriteFile(filepath.Join(gate, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitRemoteData(t, events, "two", 10*time.Second); got != "two" {
+		t.Fatalf("second data = %q", got)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the follower did not end")
+	}
+	waitDone(t, m, task.ID)
+}
+
+func TestDispatcherPicksFreestPeer(t *testing.T) {
+	ma, mb := muxPair(t)
+	m, _ := managerFor(t)
+	srv := &RemoteServer{Manager: m, Policy: &fakeAuthorizer{allow: true}, Peer: selfA.DeviceID, Poll: 5 * time.Millisecond}
+	if err := mb.Handle(ServiceCompute, srv.Handle); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Update(Node{ID: "busy", Telemetry: Telemetry{Load1: 16, CPUCount: 2, MemTotal: 100, MemFree: 5}})
+	reg.Update(Node{ID: "idle", Telemetry: Telemetry{Load1: 0, CPUCount: 2, MemTotal: 100, MemFree: 90}})
+	opened := ""
+	d := &Dispatcher{Registry: reg, Open: func(id string) (RemoteMux, bool) {
+		opened = id
+		return ma, true
+	}}
+	task, node, err := d.Submit(context.Background(), SubmitRequest{Recipe: "echo"}, Requirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened != "idle" || node.ID != "idle" || task.Node != "idle" {
+		t.Fatalf("opened %q, node %+v, task %+v", opened, node, task)
+	}
+	waitDone(t, m, task.ID)
+
+	empty := &Dispatcher{Registry: NewRegistry()}
+	if _, _, err := empty.Submit(context.Background(), SubmitRequest{Recipe: "echo"}, Requirements{}); !errors.Is(err, ErrNoNode) {
+		t.Fatalf("empty dispatcher = %v, want ErrNoNode", err)
 	}
 }

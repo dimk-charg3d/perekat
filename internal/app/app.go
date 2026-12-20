@@ -141,7 +141,11 @@ func run(ctx context.Context, log *slog.Logger) (restart bool, err error) {
 	if err != nil {
 		return fail(err)
 	}
-	manager, err := compute.NewManager(catalog, &compute.Runner{Isolation: compute.IsolationAuto}, filepath.Join(computeDir, "logs"))
+	manager, err := compute.NewManagerConfig(catalog, &compute.Runner{Isolation: compute.IsolationAuto}, filepath.Join(computeDir, "logs"), compute.Config{
+		// The limits this device advertises in perekat.caps bound its own
+		// compute queue, so a peer cannot run more tasks here than announced.
+		Scheduler: schedulerFromLimits(core.DefaultLimits()),
+	})
 	if err != nil {
 		return fail(err)
 	}

@@ -72,6 +72,10 @@ type RemoteRequest struct {
 	Max    int   `json:"max,omitempty"`
 	// Follow keeps a logs stream open while the task is running.
 	Follow bool `json:"follow,omitempty"`
+	// Priority orders the queue of the receiving device.
+	Priority int `json:"priority,omitempty"`
+	// Limits may only narrow what the recipe allows.
+	Limits *Limits `json:"limits,omitempty"`
 }
 
 // RemoteEvent is one line of the answer. Error ends the stream with a message;
@@ -133,7 +137,7 @@ func (r *RemoteServer) Handle(ctx context.Context, s stream.Stream) error {
 	case OpRecipes:
 		r.reply(s, RemoteEvent{Op: req.Op, Recipes: r.Manager.Catalog().List(), Done: true})
 	case OpSubmit:
-		task, err := r.Manager.Submit(SubmitRequest{Recipe: req.Recipe, Args: req.Args})
+		task, err := r.Manager.Submit(SubmitRequest{Recipe: req.Recipe, Args: req.Args, Priority: req.Priority, Limits: req.Limits})
 		if err != nil {
 			r.reply(s, RemoteEvent{Op: req.Op, Error: err.Error()})
 			return nil
@@ -316,7 +320,7 @@ func (c *RemoteClient) Recipes(ctx context.Context) ([]Info, error) {
 // Submit starts a recipe on the remote device.
 func (c *RemoteClient) Submit(ctx context.Context, req SubmitRequest) (Task, error) {
 	var out Task
-	err := c.call(ctx, RemoteRequest{Op: OpSubmit, Recipe: req.Recipe, Args: req.Args}, func(ev RemoteEvent) error {
+	err := c.call(ctx, RemoteRequest{Op: OpSubmit, Recipe: req.Recipe, Args: req.Args, Priority: req.Priority, Limits: req.Limits}, func(ev RemoteEvent) error {
 		if ev.Task != nil {
 			out = *ev.Task
 		}
