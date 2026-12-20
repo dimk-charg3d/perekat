@@ -132,6 +132,10 @@ type DeviceGesture struct {
 	DurationMs int    `json:"durationMs,omitempty"`
 	Key        string `json:"key,omitempty"`
 	Text       string `json:"text,omitempty"`
+	// FrameID and Orientation tie the gesture to the screenshot it was drawn
+	// on; a device that does not know them ignores the empty fields.
+	FrameID     string `json:"frameId,omitempty"`
+	Orientation string `json:"orientation,omitempty"`
 }
 
 // Gesture carries out a gesture on a device after its policy approval.

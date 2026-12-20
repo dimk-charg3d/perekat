@@ -595,3 +595,34 @@ func TestFSResponseRouting(t *testing.T) {
 	c.handleFSResponse(protocol.Packet{Body: []byte(`not json`)})
 	c.handleFSResponse(protocol.Packet{Body: []byte(`{"id":"unknown"}`)})
 }
+
+// A paste across devices goes through the fs.v1 batch client: reading from a
+// peer and writing to one both keep a file larger than a batch intact.
+func TestFSPasteAcrossDevices(t *testing.T) {
+	a := newTestCoreID(t, "aaaaaaaa_aaaa_4aaa_aaaa_aaaaaaaaaaaa")
+	b := newTestCoreID(t, "bbbbbbbb_bbbb_4bbb_bbbb_bbbbbbbbbbbb")
+	pairCores(t, a, b)
+	connectCores(t, a, b)
+
+	content := bytes.Repeat([]byte("0123456789abcdef"), (3*fsChunk+123)/16+1)[:3*fsChunk+123]
+	src := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(src, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Local to peer: the write side is batched.
+	toPeer := t.TempDir()
+	a.pasteOne(SelfDevice, src, b.Self().DeviceID, toPeer, false, testDeviceID, "test-device")
+	got, err := os.ReadFile(filepath.Join(toPeer, "big.bin"))
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("paste to peer = %d bytes, %v", len(got), err)
+	}
+
+	// Peer to local: the read side is batched.
+	toSelf := t.TempDir()
+	a.pasteOne(b.Self().DeviceID, src, SelfDevice, toSelf, false, testDeviceID, "test-device")
+	got, err = os.ReadFile(filepath.Join(toSelf, "big.bin"))
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("paste from peer = %d bytes, %v", len(got), err)
+	}
+}

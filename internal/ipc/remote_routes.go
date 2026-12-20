@@ -294,6 +294,7 @@ func (g DeviceGesture) inputRequest() (core.InputRequest, error) {
 	req := core.InputRequest{
 		X: g.X, Y: g.Y, X2: g.X2, Y2: g.Y2,
 		DurationMs: g.DurationMs, Key: g.Key, Text: g.Text,
+		FrameID: g.FrameID, Orientation: g.Orientation,
 	}
 	switch g.Op {
 	case "tap":

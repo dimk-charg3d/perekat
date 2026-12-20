@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/desktop"
 	"github.com/charg3d/perekat/internal/link"
+	"github.com/charg3d/perekat/internal/stream"
 	"github.com/charg3d/perekat/internal/vfs"
 )
 
@@ -269,23 +272,178 @@ func (c *Core) streamContent(src, from, dst, to string, t *transfer) error {
 	return errNoStream
 }
 
+// fsBatchChunks is how many chunks one batch carries. The server bounds a
+// batch by fsBatchMax, and four default chunks fit exactly.
+const fsBatchChunks = 4
+
+// fsClient speaks fs.v1 to one device. One stream carries a sequence of
+// requests, and a batch request carries several ranges of one file, so a
+// transfer costs one round trip per batch instead of one per chunk.
+type fsClient struct {
+	s   stream.Stream
+	br  *bufio.Reader
+	enc *json.Encoder
+}
+
+// openFSClient opens the file service of a paired device.
+func (c *Core) openFSClient(ctx context.Context, query string) (*fsClient, error) {
+	s, err := c.OpenStream(ctx, query, fsService)
+	if err != nil {
+		return nil, err
+	}
+	return &fsClient{s: s, br: bufio.NewReaderSize(s, 64<<10), enc: json.NewEncoder(s)}, nil
+}
+
+// batchClient opens a stream for batching, or returns nil: a device that has
+// no stream simply gets single requests, as before.
+func (c *Core) batchClient(ctx context.Context, query string) *fsClient {
+	if query == SelfDevice {
+		return nil
+	}
+	f, err := c.openFSClient(ctx, query)
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
+func (f *fsClient) Close() error { return f.s.Close() }
+
+// call sends one request and reads its answer. The stream answers in order,
+// so no id matching is needed.
+func (f *fsClient) call(msg fsStreamMessage) (FSResult, error) {
+	if err := f.enc.Encode(msg); err != nil {
+		return FSResult{}, err
+	}
+	line, err := readStreamLine(f.br, maxStreamHeader)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return FSResult{}, err
+	}
+	if len(line) == 0 {
+		return FSResult{}, io.ErrUnexpectedEOF
+	}
+	var res FSResult
+	if err := json.Unmarshal(line, &res); err != nil {
+		return FSResult{}, err
+	}
+	if res.Error != "" {
+		return res, errors.New(res.Error)
+	}
+	return res, nil
+}
+
+func (f *fsClient) ReadBatch(path string, ranges []fsRange) ([]byte, error) {
+	res, err := f.call(fsStreamMessage{FSRequest: FSRequest{Op: fsOpReadBatch, Path: path}, Ranges: ranges})
+	return res.Data, err
+}
+
+func (f *fsClient) WriteBatch(path string, writes []fsWrite) error {
+	_, err := f.call(fsStreamMessage{FSRequest: FSRequest{Op: fsOpWriteBatch, Path: path}, Writes: writes})
+	return err
+}
+
+// readRanges reads several ranges of one file, through the batch operation
+// when the device knows it and as single reads otherwise. A device that
+// answers "unknown file operation" is dropped to single reads for the rest
+// of the transfer.
+func (c *Core) readRanges(cl **fsClient, src, path string, ranges []fsRange) ([]byte, error) {
+	if *cl != nil {
+		data, err := (*cl).ReadBatch(path, ranges)
+		if err == nil {
+			return data, nil
+		}
+		if !strings.Contains(err.Error(), "unknown file operation") {
+			return nil, err
+		}
+		(*cl).Close()
+		*cl = nil
+	}
+	var out []byte
+	for _, r := range ranges {
+		res, err := c.FS(src, FSRequest{Op: "read", Path: path, Offset: r.Offset, Length: r.Length})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, res.Data...)
+		if len(res.Data) < r.Length {
+			break
+		}
+	}
+	return out, nil
+}
+
+// writeRanges writes several ranges of one file, with the same fallback as
+// readRanges. An unknown operation wrote nothing, so repeating the ranges one
+// by one is safe; any other error stops here, as the earlier ranges are done.
+func (c *Core) writeRanges(cl **fsClient, dst, path string, writes []fsWrite) error {
+	if *cl != nil {
+		err := (*cl).WriteBatch(path, writes)
+		if err == nil {
+			return nil
+		}
+		if !strings.Contains(err.Error(), "unknown file operation") {
+			return err
+		}
+		(*cl).Close()
+		*cl = nil
+	}
+	for _, w := range writes {
+		if _, err := c.FS(dst, FSRequest{Op: "write", Path: path, Offset: w.Offset, Data: w.Data}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// splitWrites turns the bytes of a read batch into writes at the same offsets.
+// A short read ends the batch, so the last write may be shorter than its range.
+func splitWrites(ranges []fsRange, data []byte) []fsWrite {
+	var writes []fsWrite
+	for _, r := range ranges {
+		if len(data) == 0 {
+			break
+		}
+		n := min(r.Length, len(data))
+		writes = append(writes, fsWrite{Offset: r.Offset, Data: data[:n]})
+		data = data[n:]
+	}
+	return writes
+}
+
 func (c *Core) copyContent(src, from, dst, to string, t *transfer) error {
 	if err := c.streamContent(src, from, dst, to, t); !errors.Is(err, errNoStream) {
 		return err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader := c.batchClient(ctx, src)
+	if reader != nil {
+		defer reader.Close()
+	}
+	writer := c.batchClient(ctx, dst)
+	if writer != nil {
+		defer writer.Close()
+	}
 	for offset := int64(0); ; {
-		chunk, err := c.FS(src, FSRequest{Op: "read", Path: from, Offset: offset, Length: fsChunk})
+		ranges := make([]fsRange, fsBatchChunks)
+		for i := range ranges {
+			ranges[i] = fsRange{Offset: offset + int64(i*fsChunk), Length: fsChunk}
+		}
+		data, err := c.readRanges(&reader, src, from, ranges)
 		if err != nil {
 			return err
 		}
-		if len(chunk.Data) == 0 {
+		if len(data) == 0 {
 			return nil
 		}
-		if _, err := c.FS(dst, FSRequest{Op: "write", Path: to, Offset: offset, Data: chunk.Data}); err != nil {
+		if err := c.writeRanges(&writer, dst, to, splitWrites(ranges, data)); err != nil {
 			return err
 		}
-		offset += int64(len(chunk.Data))
-		t.done.Add(int64(len(chunk.Data)))
+		offset += int64(len(data))
+		t.done.Add(int64(len(data)))
+		if len(data) < len(ranges)*fsChunk {
+			return nil
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/charg3d/perekat/internal/adb"
 	"github.com/charg3d/perekat/internal/agentpolicy"
+	"github.com/charg3d/perekat/internal/core"
 )
 
 // fakeADB installs a shell script as adb and returns a client for it.
@@ -162,7 +163,7 @@ func TestADBScreenWithoutADB(t *testing.T) {
 func TestADBUITreeRoute(t *testing.T) {
 	client := fakeADB(t, `case "$*" in
   *uiautomator*) echo dumped ;;
-  *"cat /sdcard/perekat-window-dump.xml"*) echo '<hierarchy><node text="ok"/></hierarchy>' ;;
+  *"cat /sdcard/perekat-window-"*) echo '<hierarchy><node text="ok"/></hierarchy>' ;;
   *"rm -f"*) echo removed ;;
 esac
 `)
@@ -178,6 +179,26 @@ esac
 	}
 	if ans.Format != "xml" || !strings.Contains(tree, `<node text="ok"/>`) {
 		t.Fatalf("answer = %+v (%s)", ans, tree)
+	}
+}
+
+// The gesture route carries the frame binding through JSON into the input
+// request, so a device can refuse a touch drawn on another screenshot.
+func TestGestureCarriesFrameBinding(t *testing.T) {
+	body, err := json.Marshal(DeviceGesture{Device: "tablet", Op: "tap", X: 1, Y: 2, FrameID: "f-1", Orientation: "portrait"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g DeviceGesture
+	if err := json.Unmarshal(body, &g); err != nil {
+		t.Fatal(err)
+	}
+	req, err := g.inputRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.FrameID != "f-1" || req.Orientation != "portrait" || req.Op != core.InputTap {
+		t.Fatalf("request = %+v", req)
 	}
 }
 
