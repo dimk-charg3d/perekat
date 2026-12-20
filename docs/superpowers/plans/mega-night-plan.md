@@ -400,3 +400,31 @@ adb devices -l
 **Коммиты:** `6a979e6` MCP-ядро, `5c4512a` mux при handover, `ed1b336` подсказка о токене, `5a04240` MCP-CLI, `5c4f7b5` папка загрузок на телефоне.
 
 **Осталось:** `docs/research/2026-12-20-perekat-frontier.md` и собранный бинарник `perekat` в корне не закоммичены; пуш не выполнялся.
+
+---
+
+## 9. Волна 2: результаты гейта
+
+**Дата:** 2026-12-21. **Ветка:** `design/platform-expansion`. **Состояние:** гейт зелёный.
+
+| Команда | Итог | Что было |
+|---|---|---|
+| `go vet ./internal/... ./cmd/...` | PASS | Падений не было. |
+| `go test -race ./internal/... -count=1` | PASS | Сначала FAIL `TestADBUITreeRoute` (`internal/ipc`): фейковый adb искал литерал `cat /sdcard/perekat-window-dump.xml`, а `UITree` теперь читает файл со случайным именем. |
+| `go test -tags phone ./internal/...` | PASS | Падений не было. |
+| `GOOS=windows go build ./cmd/... ./internal/...` | PASS | Падений не было. |
+| `node internal/ui/frontend/agents/preview_test.mjs` | PASS | 14 из 14. |
+
+**Что починено (по корневой причине, с регрессией):**
+
+1. `TestADBUITreeRoute`: фейк отвечает на префикс `cat /sdcard/perekat-window-`, а не на старый фиксированный путь. Сам `UITree` уже покрыт `TestUITreeUsesAFreshPath`, который проверяет два разных пути за два вызова.
+
+**Интеграционные хвосты волны 2:**
+
+- `core.InputRequest` (и `ipc.DeviceGesture`) получили `frameId`/`orientation`; `guardGesture` проверяет их через `screen.Bind`, поэтому жест, нарисованный на другом кадре или при другой ориентации, отклоняется до инъекции. Старый клиент без полей ведёт себя как раньше.
+- `internal/core/fsjobs.go`: клиент `fs.v1` с `read.batch`/`write.batch`; `copyContent` шлёт по 4 чанка за запрос и откатывается к одиночным запросам, если пир ответил «unknown file operation». Покрыто `TestFSClientBatches` и `TestFSPasteAcrossDevices`.
+- Передача `ScreenCapture.Options` из `CoreService`/`phonehost` не сделана: она требует протащить регион/качество через `screen.v1` → `desktop.Capture` → `phonehost` → Java, а Java-часть здесь не собирается и не проверяется. Конвейер уже режет и кодирует кадр после захвата, так что смысл только в экономии на телефоне.
+
+**Коммиты:** `72f8f7d` экран, `792ce32` adb, `2043d49` транспорт, `d319e0f` интеграция.
+
+**Осталось:** пуш не выполнялся; `ScreenCapture.Options` из Java не подключены.
