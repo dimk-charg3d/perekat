@@ -64,6 +64,25 @@ func TestInputAllow(t *testing.T) {
 	}
 }
 
+func TestInputCarriesFrameBinding(t *testing.T) {
+	var got InputRequest
+	a, b := inputPair(t,
+		func(context.Context, InputRequest) error { return nil },
+		func(_ context.Context, req InputRequest) (json.RawMessage, error) {
+			got = req
+			return nil, nil
+		})
+	_, err := askInput(t, a, b.Self().DeviceID, InputRequest{
+		Op: InputTap, X: 3, Y: 4, FrameID: "f-abc", Orientation: "landscape",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.FrameID != "f-abc" || got.Orientation != "landscape" {
+		t.Fatalf("the frame binding was lost on the wire: %+v", got)
+	}
+}
+
 func TestInputDeniedByPolicy(t *testing.T) {
 	injected := false
 	a, b := inputPair(t,

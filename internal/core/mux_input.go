@@ -43,6 +43,11 @@ type InputRequest struct {
 	DurationMs int     `json:"durationMs,omitempty"`
 	Key        string  `json:"key,omitempty"`
 	Text       string  `json:"text,omitempty"`
+	// FrameID names the screenshot the gesture was drawn on, and Orientation
+	// is what the client believed the screen was. Both are optional: an old
+	// client sends neither and is checked only against the screen size.
+	FrameID     string `json:"frameId,omitempty"`
+	Orientation string `json:"orientation,omitempty"`
 	// Device is filled by the daemon with the peer that asked, for the policy
 	// and the audit; a peer cannot set it.
 	Device string `json:"-"`

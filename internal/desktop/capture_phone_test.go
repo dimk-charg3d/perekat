@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"testing"
 	"time"
@@ -65,6 +66,27 @@ func TestCaptureReturnsPNG(t *testing.T) {
 	}
 	if b := img.Bounds(); b.Dx() != 400 || b.Dy() != 200 {
 		t.Fatalf("bounds = %v", b)
+	}
+}
+
+// The application may send a JPEG frame; the daemon always answers PNG.
+func TestCaptureAcceptsJPEGFrame(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x * 4), G: uint8(y * 8), B: 0x20, A: 0xff})
+		}
+	}
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := capture(t, frame.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, format, err := image.DecodeConfig(bytes.NewReader(data)); err != nil || format != "png" {
+		t.Fatalf("captured frame = %q, %v", format, err)
 	}
 }
 

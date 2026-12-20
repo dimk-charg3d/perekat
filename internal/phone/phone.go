@@ -15,7 +15,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charg3d/perekat/internal/app"
 	"github.com/charg3d/perekat/internal/core"
@@ -90,8 +92,13 @@ func hostRoutes(c *core.Core) http.Handler {
 	})
 	mux.HandleFunc("POST /host/clipboard", func(w http.ResponseWriter, r *http.Request) {
 		var text string
-		if json.NewDecoder(r.Body).Decode(&text) == nil {
-			phonehost.ClipboardChanged(text)
+		// The application sends a JSON string. A body larger than any real
+		// clipboard is refused before it is decoded.
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxClipboardBytes)).Decode(&text) != nil {
+			return
+		}
+		if clean, err := cleanClipboard(text); err == nil {
+			phonehost.ClipboardChanged(clean)
 		}
 	})
 	mux.HandleFunc("POST /host/battery", func(w http.ResponseWriter, r *http.Request) {
@@ -179,9 +186,40 @@ func bridgeRoutes() *http.ServeMux {
 		if json.NewDecoder(r.Body).Decode(&size) != nil {
 			return
 		}
+		if size.Width <= 0 || size.Height <= 0 || size.Width > maxDisplaySide || size.Height > maxDisplaySide {
+			// A zero or absurd size would make every pixel gesture divide
+			// by nothing or land nowhere; keep the last good one.
+			return
+		}
 		phonehost.SetDisplaySize(size.Width, size.Height)
 	})
 	return mux
+}
+
+// maxClipboardBytes bounds the clipboard text the application reports. A
+// clipboard is small; a larger body is a mistake or an attack, not text.
+const maxClipboardBytes = 1 << 20
+
+// maxDisplaySide bounds a reported screen side. No display is wider than
+// this, and it keeps the pixel-to-fraction division sane.
+const maxDisplaySide = 32768
+
+// cleanClipboard keeps the exact characters the phone copied, and refuses
+// text that cannot be shown faithfully: invalid UTF-8 would reach every agent
+// as replacement characters. NUL is dropped because it truncates in most
+// places that store text.
+func cleanClipboard(text string) (string, error) {
+	if len(text) > maxClipboardBytes {
+		return "", fmt.Errorf("clipboard text is %d bytes, more than %d", len(text), maxClipboardBytes)
+	}
+	if !utf8.ValidString(text) {
+		return "", errors.New("clipboard text is not valid UTF-8")
+	}
+	text = strings.ReplaceAll(text, "\x00", "")
+	if text == "" {
+		return "", errors.New("clipboard text is empty")
+	}
+	return text, nil
 }
 
 // State is the part of the daemon the Android application shows: the

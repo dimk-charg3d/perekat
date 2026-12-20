@@ -1,17 +1,24 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
 	"time"
 
 	"github.com/charg3d/perekat/internal/agentpolicy"
 	"github.com/charg3d/perekat/internal/compute"
 	"github.com/charg3d/perekat/internal/core"
 	"github.com/charg3d/perekat/internal/input"
+	"github.com/charg3d/perekat/internal/phonehost"
 	"github.com/charg3d/perekat/internal/pointer"
 	"github.com/charg3d/perekat/internal/protocol"
+	"github.com/charg3d/perekat/internal/screen"
 	"github.com/charg3d/perekat/internal/stream"
 )
 
@@ -25,14 +32,31 @@ func installStreamServices(c *core.Core, manager *compute.Manager, broker *agent
 	// keeps the error and reports it when a gesture arrives.
 	injector, injectErr := input.NewInjector()
 
+	// One screen pipeline for every peer: it keeps the last frame per device
+	// so an unchanged screen costs nothing and a gesture can be checked
+	// against the picture it was drawn on.
+	pipeline := screen.NewPipeline(screen.Options{
+		Cache: screen.NewCache(screen.DefaultCacheSize, screen.DefaultCacheTTL),
+		Redactor: &screen.Redactor{
+			Denied:      screen.DeniedPackages(os.Getenv("PEREKAT_SCREEN_DENYLIST")),
+			BlockDenied: true,
+		},
+	})
+
 	c.SetStreamServices(&core.StreamServices{
 		Compute: func(peer protocol.Identity) stream.ServiceHandler {
 			return (&compute.RemoteServer{Manager: manager, Policy: broker, Peer: peer.DeviceID}).Handle
 		},
 		Screen: func(peer protocol.Identity) stream.ServiceHandler {
-			return core.ScreenHandler(func(ctx context.Context) error {
-				return authorizePeer(ctx, broker, peer.DeviceID, "screen_capture", agentpolicy.ActionRead, false)
-			}, core.CaptureScreen)
+			return func(ctx context.Context, s stream.Stream) error {
+				return serveScreen(ctx, s, peer.DeviceID,
+					func(ctx context.Context) error {
+						return authorizePeer(ctx, broker, peer.DeviceID, "screen_capture", agentpolicy.ActionRead, false)
+					},
+					core.CaptureScreen,
+					pipeline,
+					func(ctx context.Context) screen.Hints { return screenHints(ctx, injector) })
+			}
 		},
 		Input: func(peer protocol.Identity) stream.ServiceHandler {
 			return core.InputHandler(func(ctx context.Context, req core.InputRequest) error {
@@ -43,6 +67,11 @@ func installStreamServices(c *core.Core, manager *compute.Manager, broker *agent
 				}
 				return authorizePeer(ctx, broker, peer.DeviceID, "device_"+string(req.Op), action, gesture)
 			}, func(ctx context.Context, req core.InputRequest) (json.RawMessage, error) {
+				// The policy has already allowed the gesture; now make sure it
+				// still points at what the agent saw.
+				if err := guardGesture(pipeline, peerDeviceScope(peer.DeviceID, 0), req); err != nil {
+					return nil, err
+				}
 				return injectLocal(ctx, injector, injectErr, req)
 			})
 		},
@@ -53,6 +82,169 @@ func installStreamServices(c *core.Core, manager *compute.Manager, broker *agent
 			injector.Close()
 		}
 	}
+}
+
+// peerDeviceScope keys a cached frame by the peer and the display it saw.
+func peerDeviceScope(device string, displayID int) string {
+	return device + "|" + strconv.Itoa(displayID)
+}
+
+// serveScreen answers one screen.v1 stream. It keeps the original wire fields
+// (an old client still works) and adds the frame identity, profile, region,
+// orientation and delta fields of screen.v1. An old request has none of them,
+// so it gets exactly the old full JPEG.
+func serveScreen(ctx context.Context, s stream.Stream, device string,
+	authorize func(context.Context) error,
+	capture func(context.Context) ([]byte, error),
+	pipeline *screen.Pipeline,
+	hints func(context.Context) screen.Hints) error {
+
+	br := bufio.NewReaderSize(s, 4096)
+	req, err := screen.ReadRequest(br, screen.MaxHeader)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	answer := func(resp screen.Response, data []byte) error {
+		if err := screen.WriteResponse(s, resp, data); err != nil {
+			return err
+		}
+		return s.CloseWrite()
+	}
+	if err := req.Validate(); err != nil {
+		return answer(screen.Response{Error: err.Error()}, nil)
+	}
+	// The capture path sees the main display only. Saying so is better than
+	// labelling a picture of display 0 as display 1.
+	if req.DisplayID != 0 {
+		return answer(screen.Response{Error: fmt.Sprintf("display %d is not available: this capture path takes the main display (0)", req.DisplayID)}, nil)
+	}
+	if authorize != nil {
+		if err := authorize(ctx); err != nil {
+			return answer(screen.Response{Error: err.Error()}, nil)
+		}
+	}
+	if capture == nil {
+		return answer(screen.Response{Error: "screen capture is not available on this device"}, nil)
+	}
+	timeout := req.Timeout()
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var h screen.Hints
+	if hints != nil {
+		h = hints(cctx)
+	}
+	// A denied application is refused before its screen is even captured.
+	if err := pipeline.CheckHints(h); err != nil {
+		return answer(screen.Response{Error: err.Error()}, nil)
+	}
+	raw, err := captureWithin(cctx, capture)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return answer(screen.Response{Error: fmt.Sprintf("screen capture took longer than %s", timeout)}, nil)
+		}
+		return answer(screen.Response{Error: err.Error()}, nil)
+	}
+	res, err := pipeline.Render(peerDeviceScope(device, req.DisplayID), req, raw, h)
+	if err != nil {
+		return answer(screen.Response{Error: err.Error()}, nil)
+	}
+	return answer(res.Response, res.Data)
+}
+
+// captureWithin runs a capture and gives up when ctx ends, so a platform
+// capture that ignores the context cannot hold a stream forever. The capture
+// itself keeps running in the background until the platform's own timeout.
+func captureWithin(ctx context.Context, capture func(context.Context) ([]byte, error)) ([]byte, error) {
+	type result struct {
+		data []byte
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		data, err := capture(ctx)
+		done <- result{data: data, err: err}
+	}()
+	select {
+	case r := <-done:
+		return r.data, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// screenHints reads the UI tree in front to learn which application is shown
+// and where its secret fields are. It is a privacy aid, so any failure is
+// ignored: no hints means no masking beyond the denylist, never a broken
+// capture. The tree itself is never sent anywhere.
+const screenHintTimeout = 2 * time.Second
+
+func screenHints(ctx context.Context, injector input.Injector) screen.Hints {
+	host, ok := injector.(touchInjector)
+	if !ok {
+		return screen.Hints{}
+	}
+	cctx, cancel := context.WithTimeout(ctx, screenHintTimeout)
+	defer cancel()
+	tree, err := host.UITree(cctx)
+	if err != nil || len(tree) == 0 {
+		return screen.Hints{}
+	}
+	hints, err := screen.ParseUITree(tree)
+	if err != nil {
+		return screen.Hints{}
+	}
+	// The tree is in display pixels; the capture may have been shrunk.
+	if w, h, ok := phonehost.DisplaySize(); ok {
+		hints.ScreenWidth, hints.ScreenHeight = w, h
+	}
+	return hints
+}
+
+// guardGesture checks a pixel gesture against the last frame of the device:
+// the screen must not have turned since it was captured, and the point must be
+// on it. Without a frame the old behaviour is kept, so a client that never
+// takes a screenshot can still tap.
+//
+// The check needs to know the pixel space of the display. The Android
+// application reports it; a desktop does not, and there several monitors and
+// negative origins make a frame a bad judge of a pointer point, so only the
+// frame-bound API (screen.Bind) is strict there.
+func guardGesture(pipeline *screen.Pipeline, scope string, req core.InputRequest) error {
+	if req.Op != core.InputTap && req.Op != core.InputSwipe {
+		return nil
+	}
+	frame, ok := pipeline.Latest(scope)
+	if !ok {
+		if req.FrameID != "" || req.Orientation != "" {
+			return screen.ErrNoFrame
+		}
+		return nil
+	}
+	// A gesture that names the frame it was drawn on goes through
+	// screen.Bind: the frame must still be the last one and the orientation
+	// must match what the client believed. Coordinates stay in display
+	// pixels and are checked below, so an old client without these fields
+	// keeps exactly the old behaviour.
+	if req.FrameID != "" || req.Orientation != "" {
+		if _, err := screen.Bind(frame, screen.Gesture{FrameID: req.FrameID, Orientation: req.Orientation}); err != nil {
+			return err
+		}
+	}
+	width, height, known := phonehost.DisplaySize()
+	if !known {
+		return nil
+	}
+	if err := screen.CheckOrientation(frame, width, height); err != nil {
+		return err
+	}
+	if err := screen.CheckBounds(req.X, req.Y, width, height); err != nil {
+		return err
+	}
+	if req.Op == core.InputSwipe {
+		return screen.CheckBounds(req.X2, req.Y2, width, height)
+	}
+	return nil
 }
 
 // authorizePeer applies the device policy to a stream request from a peer.

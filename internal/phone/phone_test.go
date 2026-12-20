@@ -220,3 +220,54 @@ func TestStateOfEmptyDevicesIsList(t *testing.T) {
 		t.Fatalf("caps is not an object: %s", data)
 	}
 }
+
+// drainClipboard empties what other tests left in the clipboard channel.
+func drainClipboard() {
+	for {
+		select {
+		case <-phonehost.Clipboard():
+		default:
+			return
+		}
+	}
+}
+
+func TestBridgeClipboardKeepsUnicode(t *testing.T) {
+	drainClipboard()
+	post(t, hostRoutes(&core.Core{}), "/host/clipboard", `"привет, мир 👋"`)
+	select {
+	case text := <-phonehost.Clipboard():
+		if text != "привет, мир 👋" {
+			t.Fatalf("clipboard = %q", text)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the clipboard text was not delivered")
+	}
+}
+
+func TestCleanClipboard(t *testing.T) {
+	if got, err := cleanClipboard("a\x00b"); err != nil || got != "ab" {
+		t.Fatalf("cleanClipboard dropped NUL: %q, %v", got, err)
+	}
+	if got, err := cleanClipboard("привет"); err != nil || got != "привет" {
+		t.Fatalf("cleanClipboard changed Cyrillic: %q, %v", got, err)
+	}
+	for _, bad := range []string{"", string([]byte{0xff, 0xfe}), strings.Repeat("a", maxClipboardBytes+1)} {
+		if _, err := cleanClipboard(bad); err == nil {
+			t.Fatalf("cleanClipboard accepted %d bytes", len(bad))
+		}
+	}
+}
+
+// A zero or absurd display size would break every pixel gesture, so the last
+// good one is kept.
+func TestBridgeDisplayRejectsBadSize(t *testing.T) {
+	phonehost.SetDisplaySize(100, 200)
+	t.Cleanup(func() { phonehost.SetDisplaySize(0, 0) })
+	for _, body := range []string{`{"width":0,"height":200}`, `{"width":100,"height":-1}`, `{"width":999999,"height":200}`} {
+		post(t, bridgeRoutes(), "/host/display", body)
+		if width, height, _ := phonehost.DisplaySize(); width != 100 || height != 200 {
+			t.Fatalf("%s changed the size to %d, %d", body, width, height)
+		}
+	}
+}

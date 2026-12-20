@@ -4,6 +4,7 @@ package input
 
 import (
 	"context"
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -88,6 +89,47 @@ func TestInjectWithoutAccessibility(t *testing.T) {
 	g := &gestureInjector{x: 0.5, y: 0.5, send: func(phonehost.Gesture) { t.Fatal("sent without service") }}
 	if err := g.Inject(Event{Text: "x"}); err == nil {
 		t.Fatal("Inject succeeded without the accessibility service")
+	}
+	if err := g.Inject(Event{Key: "esc"}); err == nil {
+		t.Fatal("a key succeeded without the accessibility service")
+	}
+}
+
+// Text that would arrive as replacement characters or be cut at a NUL is
+// refused before it is queued, and nothing is sent.
+func TestInjectTextRejectsBrokenText(t *testing.T) {
+	g, sent := recorder(t)
+	for _, text := range []string{
+		string([]byte{0xff, 0xfe}),           // not UTF-8
+		"a\x00b",                             // NUL truncates in many places
+		"a\x01b",                             // a control character
+		string(make([]byte, maxTextBytes+1)), // too long
+	} {
+		if err := g.Inject(Event{Text: text}); !errors.Is(err, ErrBadText) {
+			t.Fatalf("Inject(%q) = %v, want ErrBadText", text, err)
+		}
+	}
+	if len(*sent) != 0 {
+		t.Fatalf("broken text was sent: %+v", *sent)
+	}
+}
+
+// Without the accessibility service the exact text goes to the clipboard
+// instead of being typed as something else.
+func TestInjectTextFallsBackToClipboard(t *testing.T) {
+	phonehost.SetAccessibility(false)
+	t.Cleanup(func() { phonehost.SetAccessibility(false) })
+	var copied string
+	g := &gestureInjector{
+		send:      func(phonehost.Gesture) { t.Fatal("typed without the accessibility service") },
+		clipboard: func(text string) { copied = text },
+	}
+	err := g.Inject(Event{Text: "привет, мир"})
+	if !errors.Is(err, phonehost.ErrNoAccessibility) {
+		t.Fatalf("Inject = %v, want ErrNoAccessibility", err)
+	}
+	if copied != "привет, мир" {
+		t.Fatalf("clipboard = %q", copied)
 	}
 }
 

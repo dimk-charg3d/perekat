@@ -5,10 +5,13 @@ package input
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charg3d/perekat/internal/phonehost"
 )
@@ -26,7 +29,13 @@ func NewInjector() (Injector, error) {
 	if !Supported && !phonehost.Accessibility() {
 		return nil, phonehost.ErrNoAccessibility
 	}
-	return &gestureInjector{x: 0.5, y: 0.5, send: phonehost.SendGesture}, nil
+	return &gestureInjector{x: 0.5, y: 0.5, send: phonehost.SendGesture, clipboard: copyToClipboard}, nil
+}
+
+// copyToClipboard hands text to the application, which sets the phone's
+// clipboard. It is the fallback when the accessibility service cannot type.
+func copyToClipboard(text string) {
+	phonehost.Push(phonehost.Event{Type: "clipboard", Text: text})
 }
 
 // StartCapture is not available on a phone: there is no mouse to share.
@@ -45,6 +54,9 @@ type gestureInjector struct {
 	downY  float64
 	downAt time.Time
 	send   func(phonehost.Gesture)
+	// clipboard keeps text that cannot be typed; nil means the fallback is
+	// not available.
+	clipboard func(text string)
 }
 
 // step is how much of the screen one pixel of mouse movement crosses.
@@ -55,14 +67,15 @@ func clamp(v, low, high float64) float64 {
 }
 
 func (g *gestureInjector) Inject(e Event) error {
-	if !phonehost.Accessibility() {
-		return phonehost.ErrNoAccessibility
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
 	case e.Text != "":
-		g.send(phonehost.Gesture{Kind: "text", Text: e.Text})
+		// Text does not need the pointer state, and its fallback (the
+		// clipboard) works without the accessibility service.
+		return g.text(e.Text)
+	case !phonehost.Accessibility():
+		return phonehost.ErrNoAccessibility
 	case e.Key != "":
 		g.key(e.Key)
 	case e.Code != 0:
@@ -83,6 +96,56 @@ func (g *gestureInjector) Inject(e Event) error {
 		g.x = clamp(g.x+float64(e.DX)*step, 0, 1)
 		g.y = clamp(g.y+float64(e.DY)*step, 0, 1)
 	}
+	return nil
+}
+
+// maxTextBytes bounds one text gesture. The text travels in one binder
+// transaction on the device, which has a hard limit; a larger string would
+// be queued here and then fail there.
+const maxTextBytes = 64 << 10
+
+// ErrBadText says that text was refused before it reached the device.
+var ErrBadText = errors.New("the text cannot be typed as it is")
+
+// checkText rejects text the accessibility service would garble: invalid
+// UTF-8 would become replacement characters, NUL truncates in many places,
+// and other control characters have no meaning in a text field.
+func checkText(text string) error {
+	if text == "" {
+		return fmt.Errorf("%w: it is empty", ErrBadText)
+	}
+	if len(text) > maxTextBytes {
+		return fmt.Errorf("%w: it is %d bytes, more than %d", ErrBadText, len(text), maxTextBytes)
+	}
+	if !utf8.ValidString(text) {
+		return fmt.Errorf("%w: it is not valid UTF-8", ErrBadText)
+	}
+	for _, r := range text {
+		if r == '\n' || r == '\t' {
+			continue
+		}
+		if unicode.IsControl(r) {
+			return fmt.Errorf("%w: it contains the control character %q", ErrBadText, r)
+		}
+	}
+	return nil
+}
+
+// text types text through the accessibility service. Without the service it
+// puts the exact text on the clipboard and says so: the characters are kept,
+// nothing is typed as something else.
+func (g *gestureInjector) text(text string) error {
+	if err := checkText(text); err != nil {
+		return err
+	}
+	if !phonehost.Accessibility() {
+		if g.clipboard != nil {
+			g.clipboard(text)
+			return fmt.Errorf("%w; the text was put on the clipboard instead", phonehost.ErrNoAccessibility)
+		}
+		return phonehost.ErrNoAccessibility
+	}
+	g.send(phonehost.Gesture{Kind: "text", Text: text})
 	return nil
 }
 

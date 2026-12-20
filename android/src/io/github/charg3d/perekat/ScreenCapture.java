@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -18,6 +19,9 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
+import android.view.Surface;
+import android.view.WindowManager;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -41,6 +45,40 @@ final class ScreenCapture {
     private static final AtomicBoolean busy = new AtomicBoolean();
 
     private ScreenCapture() {}
+
+    /**
+     * What one capture should return. The defaults are the old behaviour: the
+     * whole display at full size as JPEG quality 80.
+     */
+    static final class Options {
+        /** The part of the display to keep, or null for all of it. */
+        final Rect region;
+        /** The widest picture to send; 0 keeps the full width. */
+        final int maxWidth;
+        /** JPEG quality, 1 to 100. */
+        final int quality;
+
+        Options(Rect region, int maxWidth, int quality) {
+            this.region = region;
+            this.maxWidth = maxWidth;
+            this.quality = quality;
+        }
+
+        static final Options DEFAULT = new Options(null, 0, 80);
+    }
+
+    /** One encoded frame and the size it came out at. */
+    private static final class Shot {
+        final byte[] data;
+        final int width;
+        final int height;
+
+        Shot(byte[] data, int width, int height) {
+            this.data = data;
+            this.width = width;
+            this.height = height;
+        }
+    }
 
     /** From Android 14 one consent and one projection serve one capture. */
     private static boolean singleUse() {
@@ -148,12 +186,22 @@ final class ScreenCapture {
 
     /** Captures one frame and sends it to the daemon as JPEG. */
     static void capture(Context context) {
+        capture(context, Options.DEFAULT);
+    }
+
+    /**
+     * Captures one frame with the given options. A region, a width cap and a
+     * quality only change what is encoded and sent; the projection still
+     * mirrors the whole display, because MediaProjection cannot select a part
+     * of it.
+     */
+    static void capture(Context context, Options options) {
         if (!busy.compareAndSet(false, true)) {
             post("host/screen", null, context.getString(R.string.screen_busy));
             return;
         }
         try {
-            captureOne(context);
+            captureOne(context, options == null ? Options.DEFAULT : options);
         } catch (Throwable e) {
             busy.set(false);
             Log.w(TAG, "capture", e);
@@ -161,7 +209,7 @@ final class ScreenCapture {
         }
     }
 
-    private static void captureOne(Context context) throws Exception {
+    private static void captureOne(Context context, final Options options) throws Exception {
         final MediaProjection media = projection(context);
         DisplayMetrics metrics = context.getResources().getDisplayMetrics();
         final int width = metrics.widthPixels;
@@ -179,7 +227,7 @@ final class ScreenCapture {
             public void onImageAvailable(ImageReader source) {
                 if (finished[0]) return;
                 finished[0] = true;
-                byte[] jpeg = null;
+                Shot shot = null;
                 String error = null;
                 try {
                     Image image = source.acquireLatestImage();
@@ -187,7 +235,7 @@ final class ScreenCapture {
                         error = context.getString(R.string.screen_empty);
                     } else {
                         try {
-                            jpeg = toJPEG(image, width, height);
+                            shot = toJPEG(image, width, height, options);
                         } finally {
                             image.close();
                         }
@@ -204,7 +252,7 @@ final class ScreenCapture {
                     busy.set(false);
                     finish(media);
                 }
-                if (jpeg != null) post("host/screen", jpeg, null);
+                if (shot != null) post("host/screen?" + metadata(context, width, height, shot, options), shot.data, null);
                 else post("host/screen", null, error);
             }
         }, handler);
@@ -249,28 +297,95 @@ final class ScreenCapture {
         return text == null || text.isEmpty() ? fallback : text;
     }
 
-    /** Turns the RGBA frame into a JPEG, dropping the row padding. */
-    private static byte[] toJPEG(Image image, int width, int height) {
+    /** Turns the RGBA frame into a JPEG of the wanted region and width. */
+    private static Shot toJPEG(Image image, int width, int height, Options options) {
         Image.Plane plane = image.getPlanes()[0];
         ByteBuffer buffer = plane.getBuffer();
         int pixelStride = plane.getPixelStride();
         int rowStride = plane.getRowStride();
         int rowPadding = rowStride - pixelStride * width;
         Bitmap padded = null;
+        Bitmap frame = null;
+        Bitmap shown = null;
+        Bitmap scaled = null;
         try {
             padded = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888);
             padded.copyPixelsFromBuffer(buffer);
-            Bitmap frame = Bitmap.createBitmap(padded, 0, 0, width, height);
-            try {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                frame.compress(Bitmap.CompressFormat.JPEG, 80, out);
-                return out.toByteArray();
-            } finally {
-                if (frame != padded) frame.recycle();
-            }
+            frame = Bitmap.createBitmap(padded, 0, 0, width, height);
+            shown = crop(frame, options.region);
+            scaled = scale(shown, options.maxWidth);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, clamp(options.quality, 1, 100), out);
+            return new Shot(out.toByteArray(), scaled.getWidth(), scaled.getHeight());
         } finally {
-            // Also when a bitmap could not be made: what was made is freed.
+            // Each bitmap is freed once, and only if it was its own.
+            if (scaled != null && scaled != shown) scaled.recycle();
+            if (shown != null && shown != frame) shown.recycle();
+            if (frame != null && frame != padded) frame.recycle();
             if (padded != null) padded.recycle();
+        }
+    }
+
+    /** Keeps a part of a bitmap; the whole one when the region is empty or unset. */
+    private static Bitmap crop(Bitmap frame, Rect region) {
+        if (region == null) return frame;
+        Rect r = new Rect(region);
+        if (!r.intersect(0, 0, frame.getWidth(), frame.getHeight())) return frame;
+        if (r.width() <= 0 || r.height() <= 0) return frame;
+        return Bitmap.createBitmap(frame, r.left, r.top, r.width(), r.height());
+    }
+
+    /** Scales a bitmap down to maxWidth, keeping its proportions. */
+    private static Bitmap scale(Bitmap src, int maxWidth) {
+        if (maxWidth <= 0 || src.getWidth() <= maxWidth) return src;
+        int height = Math.max(1, Math.round(src.getHeight() * (float) maxWidth / src.getWidth()));
+        return Bitmap.createScaledBitmap(src, maxWidth, height, true);
+    }
+
+    private static int clamp(int value, int low, int high) {
+        return Math.max(low, Math.min(value, high));
+    }
+
+    /**
+     * The query of the frame post: the geometry a client needs to map a touch
+     * back, and the settings this capture used. The daemon ignores fields it
+     * does not know, so this stays compatible with an older bridge.
+     */
+    private static String metadata(Context context, int screenWidth, int screenHeight, Shot shot, Options options) {
+        StringBuilder query = new StringBuilder();
+        query.append("width=").append(screenWidth)
+                .append("&height=").append(screenHeight)
+                .append("&rotation=").append(rotationDegrees(context))
+                .append("&outWidth=").append(shot.width)
+                .append("&outHeight=").append(shot.height)
+                .append("&quality=").append(clamp(options.quality, 1, 100))
+                .append("&displayId=0")
+                .append("&ts=").append(System.currentTimeMillis());
+        if (options.region != null) {
+            query.append("&region=").append(options.region.left).append(',')
+                    .append(options.region.top).append(',')
+                    .append(options.region.width()).append(',')
+                    .append(options.region.height());
+        }
+        if (options.maxWidth > 0) query.append("&maxWidth=").append(options.maxWidth);
+        return query.toString();
+    }
+
+    /** The display rotation in degrees: the daemon compares it with a frame. */
+    @SuppressWarnings("deprecation")
+    private static int rotationDegrees(Context context) {
+        WindowManager manager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+        if (manager == null) return 0;
+        Display display = manager.getDefaultDisplay();
+        switch (display.getRotation()) {
+            case Surface.ROTATION_90:
+                return 90;
+            case Surface.ROTATION_180:
+                return 180;
+            case Surface.ROTATION_270:
+                return 270;
+            default:
+                return 0;
         }
     }
 
