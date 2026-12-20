@@ -19,13 +19,27 @@ const (
 )
 
 // ParseTextToolCalls extracts fallback tool calls from an answer and returns
-// the text that is left around them. It accepts a JSON object with "name" and
-// "arguments" (or the "function" nesting and "tool"/"args" synonyms other
+// the text that is left around them. It understands the text forms of the
+// Qwen, Llama, Gemma, Mistral and DeepSeek families: a JSON object with "name"
+// and "arguments" (or the "function" nesting and "tool"/"args" synonyms other
 // models print), a list of such objects, or a {"tool_calls": [...]} wrapper,
-// inside <tool_call> tags or a ```tool_call fence. A block that is not valid
-// JSON is left in the text untouched.
+// inside <tool_call> tags, a ```tool_call fence, Llama's <|python_tag|>,
+// Gemma's ```tool_code, Mistral's [TOOL_CALLS] or DeepSeek's special tokens.
+// A block that is not valid JSON is left in the text untouched.
 func ParseTextToolCalls(text string) (calls []ToolCall, rest string) {
-	remain := tagifyToolFences(text)
+	return parseToolText(text, FamilyGeneric)
+}
+
+// ParseTextToolCallsFor parses an answer of a named model. The family is
+// guessed from the model name, which narrows the variants tried for an
+// ambiguous answer; an unknown model gets all of them.
+func ParseTextToolCallsFor(model, text string) (calls []ToolCall, rest string) {
+	return parseToolText(text, FamilyOf(model))
+}
+
+// parseToolText normalizes a family's syntax and then reads tag blocks.
+func parseToolText(text string, family Family) (calls []ToolCall, rest string) {
+	remain := normalizeToolText(text, family)
 	var kept strings.Builder
 	for {
 		start := strings.Index(remain, toolCallOpen)

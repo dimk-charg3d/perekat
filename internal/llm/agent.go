@@ -43,6 +43,67 @@ type Agent struct {
 	OnToolCall func(ToolCall)
 	// OnToolResult is told after a tool ran.
 	OnToolResult func(ToolCall, string, error)
+
+	// Fallbacks are extra local targets tried when Provider times out or is
+	// rate limited. They are appended after the primary model.
+	Fallbacks []Target
+	// ChainOptions tune the fallback behavior; they are ignored when
+	// Fallbacks is empty.
+	ChainOptions ChainOptions
+	// Budget bounds the tokens of this session. Nil is unlimited.
+	Budget *Budget
+	// Cache memoizes the system prompt and tool list across steps and runs.
+	Cache *PromptCache
+	// ToolsKey identifies the tool list in Cache. Empty disables tool
+	// caching; the prompt is cached either way.
+	ToolsKey string
+}
+
+// provider returns the provider to talk to, with the fallback chain wrapped
+// around it when backups are configured.
+func (a *Agent) provider() Provider {
+	if len(a.Fallbacks) == 0 {
+		return a.Provider
+	}
+	targets := make([]Target, 0, 1+len(a.Fallbacks))
+	targets = append(targets, Target{Name: "primary", Provider: a.Provider, Model: a.Model})
+	for _, t := range a.Fallbacks {
+		if t.Provider != nil {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 1 {
+		return a.Provider
+	}
+	return NewChain(targets, a.ChainOptions)
+}
+
+// tools lists the tools of this run, through the cache when one is set.
+func (a *Agent) toolList(ctx context.Context) ([]Tool, error) {
+	if a.Tools == nil {
+		return nil, nil
+	}
+	if a.Cache != nil && a.ToolsKey != "" {
+		return a.Cache.Tools(ctx, a.ToolsKey, a.Tools.Tools)
+	}
+	return a.Tools.Tools(ctx)
+}
+
+// systemPrompt renders the instructions, reusing the cached prefix.
+func (a *Agent) systemPrompt(tools []Tool) string {
+	system := a.System
+	if system == "" {
+		system = DefaultSystemPrompt
+	}
+	if len(tools) == 0 {
+		return system
+	}
+	if a.Cache != nil {
+		return a.Cache.System(system, tools)
+	}
+	// A local model without native tool calls can still answer with a text
+	// block; the loop below turns it into a call.
+	return system + "\n\n" + toolCallInstructions
 }
 
 // Ask runs the loop until the model answers without a tool call or the step
@@ -58,41 +119,48 @@ func (a *Agent) Ask(ctx context.Context, question string, images ...Image) (stri
 	if steps <= 0 {
 		steps = DefaultMaxSteps
 	}
-	system := a.System
-	if system == "" {
-		system = DefaultSystemPrompt
+	provider := a.provider()
+	tools, err := a.toolList(ctx)
+	if err != nil {
+		return "", fmt.Errorf("list tools: %w", err)
 	}
-	var tools []Tool
-	if a.Tools != nil {
-		var err error
-		tools, err = a.Tools.Tools(ctx)
-		if err != nil {
-			return "", fmt.Errorf("list tools: %w", err)
-		}
-	}
-	if len(tools) > 0 {
-		// A local model without native tool calls can still answer with a
-		// text block; the loop below turns it into a call.
-		system += "\n\n" + toolCallInstructions
-	}
-	messages := []Message{SystemMessage(system), UserMessage(question, images...)}
+	messages := []Message{SystemMessage(a.systemPrompt(tools)), UserMessage(question, images...)}
 	for step := 0; step < steps; step++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		resp, err := a.Provider.Chat(ctx, Request{Model: a.Model, Messages: messages, Tools: tools}, a.OnText)
+		if err := a.Budget.Check(); err != nil {
+			return "", err
+		}
+		resp, err := provider.Chat(ctx, Request{Model: a.Model, Messages: messages, Tools: tools}, a.OnText)
 		if err != nil {
 			return "", err
 		}
 		if len(resp.Message.ToolCalls) == 0 && len(tools) > 0 {
-			if calls, rest := ParseTextToolCalls(resp.Message.Text()); len(calls) > 0 {
+			if calls, rest := ParseTextToolCallsFor(a.Model, resp.Message.Text()); len(calls) > 0 {
 				resp.Message.ToolCalls = calls
 				resp.Message.Parts = []Part{TextPart(rest)}
 			}
 		}
+		usage := resp.Usage
+		if usage.TotalTokens <= 0 {
+			// A server that reports nothing is charged by estimate, so the
+			// budget still holds.
+			usage.TotalTokens = EstimateTokens(messages) + EstimateTokens([]Message{resp.Message})
+		}
 		messages = append(messages, resp.Message)
+		budgetErr := a.Budget.Charge(usage)
 		if len(resp.Message.ToolCalls) == 0 {
 			return resp.Message.Text(), nil
+		}
+		if budgetErr != nil {
+			return "", budgetErr
+		}
+		// The budget may be exactly spent: the tool the model just asked
+		// for does not run, so a session cannot loop on screen -> tap ->
+		// screen after its last token.
+		if err := a.Budget.Check(); err != nil {
+			return "", err
 		}
 		if a.Tools == nil {
 			return "", fmt.Errorf("the model asked for tool %q, but no tools are available", resp.Message.ToolCalls[0].Name)
