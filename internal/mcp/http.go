@@ -216,13 +216,23 @@ func sessionKey(r *http.Request) string {
 	return "peer:" + r.RemoteAddr + ":" + hex.EncodeToString(sum[:8])
 }
 
+// staleThreshold is the number of buckets from which idle sessions are
+// reaped, and sweepInterval is how often the sweep may run. Between sweeps a
+// request costs O(1); the sweep itself is O(n) and is amortised over a whole
+// minute of requests.
+const (
+	staleThreshold = 1024
+	sweepInterval  = time.Minute
+)
+
 // sessionLimiter is a token bucket per session. It is safe for concurrent use.
 type sessionLimiter struct {
 	rate  float64
 	burst float64
 
-	mu      sync.Mutex
-	buckets map[string]*bucket
+	mu        sync.Mutex
+	buckets   map[string]*bucket
+	lastSweep time.Time
 }
 
 type bucket struct {
@@ -267,11 +277,18 @@ func (l *sessionLimiter) allow(key string) bool {
 }
 
 // forgetStale drops buckets of sessions that have been idle for a while, so
-// the map does not grow with every session ever seen. The caller holds l.mu.
+// the map does not grow with every session ever seen. The scan is the costly
+// part with many sessions, so it runs at most once per sweepInterval; a stale
+// bucket may then linger for up to a minute longer, which does not change any
+// limit (an idle bucket has refilled to burst anyway). The caller holds l.mu.
 func (l *sessionLimiter) forgetStale(now time.Time) {
-	if len(l.buckets) < 1024 {
+	if len(l.buckets) < staleThreshold {
 		return
 	}
+	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < sweepInterval {
+		return
+	}
+	l.lastSweep = now
 	for key, b := range l.buckets {
 		if now.Sub(b.seen) > DefaultHTTPSessionTimeout {
 			delete(l.buckets, key)

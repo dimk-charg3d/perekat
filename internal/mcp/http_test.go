@@ -4,8 +4,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // okHandler is the end of the middleware chain in the tests.
@@ -93,6 +95,33 @@ func TestSessionLimiterIsolates(t *testing.T) {
 	}
 	if !lim.allow("agent-b") {
 		t.Fatal("another session was starved by the first")
+	}
+}
+
+// The idle sweep is amortised: with many sessions it runs at most once per
+// sweepInterval, so a request does not scan the whole map every time.
+func TestSessionLimiterSweepIsAmortised(t *testing.T) {
+	lim := newSessionLimiter(DefaultHTTPRateLimit, 1)
+	old := time.Now().Add(-2 * DefaultHTTPSessionTimeout)
+	fill := func() {
+		for len(lim.buckets) < staleThreshold {
+			k := "s" + strconv.Itoa(len(lim.buckets))
+			lim.buckets[k] = &bucket{tokens: 1, last: time.Now(), seen: time.Now()}
+		}
+	}
+
+	lim.buckets["stale"] = &bucket{tokens: 1, last: old, seen: old}
+	fill()
+	lim.allow("fresh")
+	if _, ok := lim.buckets["stale"]; ok {
+		t.Fatal("the first sweep did not drop an idle session")
+	}
+
+	// A bucket that goes idle just after a sweep waits for the next one.
+	lim.buckets["stale2"] = &bucket{tokens: 1, last: old, seen: old}
+	lim.allow("fresh")
+	if _, ok := lim.buckets["stale2"]; !ok {
+		t.Fatal("the sweep ran twice within one interval")
 	}
 }
 
