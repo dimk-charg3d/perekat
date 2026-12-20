@@ -41,6 +41,28 @@ func (s *Server) addPrompts() {
 			{Name: "device", Description: "the device id or name, or adb:<serial>", Required: false},
 		},
 	}, s.promptTablet)
+
+	s.sdk.AddPrompt(&sdk.Prompt{
+		Name: "safe-tablet-session", Description: "Drive a device carefully: one action at a time, re-read after each.",
+		Arguments: []*sdk.PromptArgument{
+			{Name: "device", Description: "the device id or name, or adb:<serial>", Required: true},
+			{Name: "goal", Description: "what to reach on the device", Required: true},
+		},
+	}, s.promptSafeSession)
+
+	s.sdk.AddPrompt(&sdk.Prompt{
+		Name: "debug-connection", Description: "Find out why a device is slow, relayed or not reachable.",
+		Arguments: []*sdk.PromptArgument{
+			{Name: "device", Description: "the device id or name", Required: false},
+		},
+	}, s.promptDebugConnection)
+
+	s.sdk.AddPrompt(&sdk.Prompt{
+		Name: "review-permissions", Description: "Read the recent broker decisions and report what was denied and why.",
+		Arguments: []*sdk.PromptArgument{
+			{Name: "device", Description: "only decisions about this device", Required: false},
+		},
+	}, s.promptReviewPermissions)
 }
 
 func promptResult(req *sdk.GetPromptRequest, text string) *sdk.GetPromptResult {
@@ -100,5 +122,46 @@ func (s *Server) promptTablet(_ context.Context, req *sdk.GetPromptRequest) (*sd
 	if device != "" {
 		text = fmt.Sprintf("The device is %q. ", device) + text
 	}
+	return promptResult(req, text), nil
+}
+
+// promptSafeSession is the cautious loop: one look, one action, one new look,
+// and a stop when the screen no longer matches what the model expected.
+func (s *Server) promptSafeSession(_ context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+	device := req.Params.Arguments["device"]
+	goal := req.Params.Arguments["goal"]
+	text := fmt.Sprintf("Reach %q on device %q with a careful loop: "+
+		"1) read perekat_device_ui_tree and note the bounds of the target; "+
+		"2) do exactly one perekat_device_gesture; "+
+		"3) read the tree again and compare with what you expected; "+
+		"4) if the screen did not change as expected, or an unexpected dialog appeared, stop and report instead of tapping again. "+
+		"Never repeat a gesture the owner refused, and never type a password, key or token: ask the person to enter secrets themselves.",
+		goal, device)
+	return promptResult(req, text), nil
+}
+
+// promptDebugConnection walks the route a device may be reached by.
+func (s *Server) promptDebugConnection(_ context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+	device := req.Params.Arguments["device"]
+	text := "Diagnose the connection"
+	if device != "" {
+		text += fmt.Sprintf(" to %q", device)
+	}
+	text += ": 1) perekat_devices_list: is the device paired, connected, relayed? " +
+		"2) for an adb device, check adb:<serial> is listed and not unauthorized/offline. " +
+		"3) read perekat://audit/recent for refusals or errors about it. " +
+		"4) try one read (perekat_device_info or perekat_screen_capture) and report the exact error. " +
+		"Report direct versus relayed, and what the person must fix (same network, relay reachable, USB debugging), instead of guessing."
+	return promptResult(req, text), nil
+}
+
+// promptReviewPermissions summarizes the broker's recent decisions.
+func (s *Server) promptReviewPermissions(_ context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
+	device := req.Params.Arguments["device"]
+	text := "Read perekat://audit/recent"
+	if device != "" {
+		text += fmt.Sprintf(" and keep the entries for %q", device)
+	}
+	text += ": group them by tool and decision, name every deny with its error, and say what the agent should do differently (narrower path, read-only tool, or ask the owner for a higher profile). Do not paste paths or arguments that may hold secrets."
 	return promptResult(req, text), nil
 }

@@ -8,9 +8,9 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -109,20 +109,49 @@ type Daemon interface {
 	ComputeCancel(ctx context.Context, device, id string) error
 	Gesture(ctx context.Context, g ipc.DeviceGesture) error
 	UITree(ctx context.Context, device string) (ipc.UITreeAnswer, error)
+	Audit(ctx context.Context, offset, limit int) ([]agentpolicy.AuditEntry, error)
 	Authorize(ctx context.Context, req agentpolicy.Request) (agentpolicy.Result, error)
+}
+
+// Options configures the MCP server.
+type Options struct {
+	// Instructions are shown to a client after initialization. Empty uses a
+	// short text about Perekat.
+	Instructions string
+	// KeepAlive pings the client at this interval and closes the session
+	// after failed pings. Zero leaves it off, which keeps stdio clients that
+	// do not answer pings working as before.
+	KeepAlive time.Duration
 }
 
 // Server is the MCP server that exposes the tools, resources and prompts.
 type Server struct {
 	daemon Daemon
 	sdk    *sdk.Server
+	files  *resourceBudget
 }
+
+const defaultInstructions = "Perekat connects this computer with phones, tablets and other computers. " +
+	"List devices first, read the UI tree before a gesture, and remember that every action goes through the owner's permission broker."
 
 // New builds the MCP server for a daemon.
 func New(daemon Daemon) *Server {
+	return NewWithOptions(daemon, Options{})
+}
+
+// NewWithOptions builds the MCP server with explicit options.
+func NewWithOptions(daemon Daemon, opts Options) *Server {
+	instructions := opts.Instructions
+	if instructions == "" {
+		instructions = defaultInstructions
+	}
 	s := &Server{
 		daemon: daemon,
-		sdk:    sdk.NewServer(&sdk.Implementation{Name: "perekat", Version: version.Version}, nil),
+		sdk: sdk.NewServer(&sdk.Implementation{Name: "perekat", Version: version.Version}, &sdk.ServerOptions{
+			Instructions: instructions,
+			KeepAlive:    opts.KeepAlive,
+		}),
+		files: newResourceBudget(fileReadsPerWindow, fileBytesPerWindow, fileBudgetWindow),
 	}
 	s.addTools()
 	s.addResources()
@@ -138,19 +167,74 @@ func (s *Server) Run(ctx context.Context) error {
 // authorize asks the permission broker. It is the only gate: tool annotations
 // are hints a client may ignore.
 func (s *Server) authorize(ctx context.Context, tool string, action agentpolicy.Action, device, path string) error {
-	res, err := s.daemon.Authorize(ctx, agentpolicy.Request{
+	return s.authorizeFor(ctx, nil, tool, action, device, path)
+}
+
+// authorizeFor is authorize with the calling request, so the broker sees which
+// agent asked and the refusal can tell the agent what to do next.
+func (s *Server) authorizeFor(ctx context.Context, req *sdk.CallToolRequest, tool string, action agentpolicy.Action, device, path string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("cancelled before %s: %w", tool, err)
+	}
+	ar := agentpolicy.Request{
 		Tool: tool, Action: action, DeviceID: s.policyDevice(ctx, device), Path: path,
-	})
+		Summary: requestSummary(tool, action, device, path),
+	}
+	if tag := clientTag(req); tag != "" {
+		ar.Client = tag
+	}
+	res, err := s.daemon.Authorize(ctx, ar)
 	if err != nil {
-		return fmt.Errorf("not authorized: %w", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("cancelled while asking permission for %s: %w", tool, ctxErr)
+		}
+		return fmt.Errorf("the permission broker could not decide %s: %w", tool, err)
 	}
 	if res.Decision != agentpolicy.Allow {
-		if res.Approval != nil {
-			return fmt.Errorf("not authorized: decision %s for approval %s", res.Approval.Decision, res.Approval.ID)
-		}
-		return errors.New("not authorized")
+		return deniedError(tool, action, device, path, res)
 	}
 	return nil
+}
+
+// requestSummary is the human-readable line of the approval card. It holds
+// names and paths only, never file contents, clipboard text or arguments.
+func requestSummary(tool string, action agentpolicy.Action, device, path string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s (%s)", tool, action)
+	if device != "" {
+		fmt.Fprintf(&b, " on %s", device)
+	}
+	if path != "" {
+		fmt.Fprintf(&b, " at %s", path)
+	}
+	return b.String()
+}
+
+// deniedError explains a refusal and the way out, instead of a bare "not
+// authorized". Nothing was changed by a refused request.
+func deniedError(tool string, action agentpolicy.Action, device, path string, res agentpolicy.Result) error {
+	where := ""
+	if device != "" {
+		where += " on " + device
+	}
+	if path != "" {
+		where += " at " + path
+	}
+	switch {
+	case res.Approval != nil && res.Approval.Decision == agentpolicy.Deny:
+		return fmt.Errorf("permission denied for %s%s: the owner declined approval %s. Nothing was changed. "+
+			"Ask the owner to approve this request in Perekat, or retry with a narrower path or a read-only tool",
+			tool, where, res.Approval.ID)
+	case res.Approval != nil:
+		return fmt.Errorf("permission not granted for %s%s: the approval %s is %s. Nothing was changed. "+
+			"Ask the owner to decide it in Perekat, then retry",
+			tool, where, res.Approval.ID, res.Approval.Decision)
+	default:
+		return fmt.Errorf("the access profile does not allow %s (%s)%s. Nothing was changed. "+
+			"Ask the owner to raise the agent profile (read-only, workspace, interactive) in Perekat, "+
+			"check that the path is inside the allowed roots, or use a read-only tool",
+			tool, action, where)
+	}
 }
 
 // policyDevice is what the broker checks for a tool's device argument: this

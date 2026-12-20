@@ -247,6 +247,10 @@ func (d *mockDaemon) ComputeLogs(context.Context, string, string, int64, int) ([
 
 func (d *mockDaemon) ComputeCancel(context.Context, string, string) error { return errUnused }
 
+func (d *mockDaemon) Audit(context.Context, int, int) ([]agentpolicy.AuditEntry, error) {
+	return nil, errUnused
+}
+
 // vlmRequest is the part of the OpenAI request the mock model reads.
 type vlmRequest struct {
 	Messages []struct {

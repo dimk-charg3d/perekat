@@ -212,6 +212,10 @@ func (c *Client) UITree(ctx context.Context, device string) (ipc.UITreeAnswer, e
 	return c.api.UITree(ctx, device)
 }
 
+func (c *Client) Audit(ctx context.Context, offset, limit int) ([]agentpolicy.AuditEntry, error) {
+	return c.api.AgentAudit(ctx, offset, limit)
+}
+
 func (c *Client) Authorize(ctx context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
 	return c.api.AgentAuthorize(ctx, req)
 }

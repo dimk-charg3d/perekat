@@ -159,6 +159,9 @@ func (tabletDaemon) Commands(context.Context, string) ([]mcp.Command, error) {
 	return []mcp.Command{{Name: "lock", Command: "loginctl lock-session"}}, nil
 }
 func (tabletDaemon) Run(context.Context, string, string) error { return nil }
+func (tabletDaemon) Audit(context.Context, int, int) ([]agentpolicy.AuditEntry, error) {
+	return []agentpolicy.AuditEntry{{Tool: "device_screen", Decision: "allow"}}, nil
+}
 func (tabletDaemon) ComputeRecipes(context.Context, string) ([]compute.Info, error) {
 	return nil, nil
 }

@@ -71,6 +71,9 @@ func (f *fakeDaemon) Gesture(context.Context, ipc.DeviceGesture) error    { retu
 func (f *fakeDaemon) UITree(context.Context, string) (ipc.UITreeAnswer, error) {
 	return ipc.UITreeAnswer{}, nil
 }
+func (f *fakeDaemon) Audit(context.Context, int, int) ([]agentpolicy.AuditEntry, error) {
+	return nil, nil
+}
 func (f *fakeDaemon) Authorize(_ context.Context, req agentpolicy.Request) (agentpolicy.Result, error) {
 	f.lastRequest = req
 	return agentpolicy.Result{Decision: f.decision}, nil
@@ -155,7 +158,7 @@ func TestMCPToolsDenied(t *testing.T) {
 	}
 	defer tools.Close()
 	_, err = tools.Call(context.Background(), "perekat_screen_capture", `{}`)
-	if err == nil || !strings.Contains(err.Error(), "not authorized") {
+	if err == nil || !strings.Contains(err.Error(), "does not allow") || !strings.Contains(err.Error(), "Nothing was changed") {
 		t.Fatalf("error = %v", err)
 	}
 }

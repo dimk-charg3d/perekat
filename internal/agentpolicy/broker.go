@@ -418,6 +418,7 @@ func (b *Broker) record(req Request, decision Decision, start time.Time, err err
 	}
 	e := AuditEntry{
 		Time:     b.now(),
+		Client:   req.Client,
 		Tool:     req.Tool,
 		Device:   req.DeviceID,
 		Path:     req.Path,

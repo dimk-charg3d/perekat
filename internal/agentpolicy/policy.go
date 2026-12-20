@@ -69,6 +69,10 @@ type Request struct {
 	Tool     string `json:"tool"`
 	Action   Action `json:"action"`
 	Path     string `json:"path,omitempty"`
+	// Client names the agent that asked (an MCP clientInfo tag), so the audit
+	// log can tell several agents sharing one endpoint apart. It is not a
+	// permission and never widens a decision.
+	Client string `json:"client,omitempty"`
 	// Summary is a short, human-readable description shown in the approval
 	// card. It must not contain secrets.
 	Summary string `json:"summary,omitempty"`

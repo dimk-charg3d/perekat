@@ -52,8 +52,8 @@ type devicesOut struct {
 	Devices []Device `json:"devices" jsonschema:"the devices of the network"`
 }
 
-func (s *Server) devicesList(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, devicesOut, error) {
-	if err := s.authorize(ctx, "devices_list", agentpolicy.ActionRead, "", ""); err != nil {
+func (s *Server) devicesList(ctx context.Context, req *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, devicesOut, error) {
+	if err := s.authorizeFor(ctx, req, "devices_list", agentpolicy.ActionRead, "", ""); err != nil {
 		return nil, devicesOut{}, err
 	}
 	devices, err := s.daemon.Devices(ctx)
@@ -70,8 +70,8 @@ type deviceIn struct {
 	Device string `json:"device" jsonschema:"the device id or name"`
 }
 
-func (s *Server) deviceInfo(ctx context.Context, _ *sdk.CallToolRequest, in deviceIn) (*sdk.CallToolResult, Device, error) {
-	if err := s.authorize(ctx, "device_info", agentpolicy.ActionRead, in.Device, ""); err != nil {
+func (s *Server) deviceInfo(ctx context.Context, req *sdk.CallToolRequest, in deviceIn) (*sdk.CallToolResult, Device, error) {
+	if err := s.authorizeFor(ctx, req, "device_info", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, Device{}, err
 	}
 	devices, err := s.daemon.Devices(ctx)
@@ -95,8 +95,8 @@ type listIn struct {
 	Limit  int    `json:"limit,omitempty" jsonschema:"how many entries to return; default 200, at most 2000"`
 }
 
-func (s *Server) fsList(ctx context.Context, _ *sdk.CallToolRequest, in listIn) (*sdk.CallToolResult, Listing, error) {
-	if err := s.authorize(ctx, "fs_list", agentpolicy.ActionRead, in.Device, in.Path); err != nil {
+func (s *Server) fsList(ctx context.Context, req *sdk.CallToolRequest, in listIn) (*sdk.CallToolResult, Listing, error) {
+	if err := s.authorizeFor(ctx, req, "fs_list", agentpolicy.ActionRead, in.Device, in.Path); err != nil {
 		return nil, Listing{}, err
 	}
 	listing, err := s.daemon.List(ctx, in.Device, in.Path, in.Offset, clamp(in.Limit, defaultListLimit, maxListLimit))
@@ -127,11 +127,11 @@ type readOut struct {
 	Note       string `json:"note,omitempty" jsonschema:"why the content is not shown"`
 }
 
-func (s *Server) fsRead(ctx context.Context, _ *sdk.CallToolRequest, in readIn) (*sdk.CallToolResult, readOut, error) {
+func (s *Server) fsRead(ctx context.Context, req *sdk.CallToolRequest, in readIn) (*sdk.CallToolResult, readOut, error) {
 	if in.Offset < 0 {
 		in.Offset = 0
 	}
-	if err := s.authorize(ctx, "fs_read", agentpolicy.ActionRead, in.Device, in.Path); err != nil {
+	if err := s.authorizeFor(ctx, req, "fs_read", agentpolicy.ActionRead, in.Device, in.Path); err != nil {
 		return nil, readOut{}, err
 	}
 	maxBytes := clamp64(in.MaxBytes, defaultReadBytes, maxReadBytes)
@@ -173,12 +173,19 @@ type searchOut struct {
 	Entries []Entry `json:"entries" jsonschema:"the files whose name matches"`
 }
 
-func (s *Server) fsSearch(ctx context.Context, _ *sdk.CallToolRequest, in searchIn) (*sdk.CallToolResult, searchOut, error) {
-	if err := s.authorize(ctx, "fs_search", agentpolicy.ActionRead, in.Device, in.Path); err != nil {
+func (s *Server) fsSearch(ctx context.Context, req *sdk.CallToolRequest, in searchIn) (*sdk.CallToolResult, searchOut, error) {
+	if err := s.authorizeFor(ctx, req, "fs_search", agentpolicy.ActionRead, in.Device, in.Path); err != nil {
 		return nil, searchOut{}, err
 	}
-	entries, err := s.daemon.Search(ctx, in.Device, in.Path, in.Query, clamp(in.Limit, defaultSearchLimit, maxSearchLimit))
+	// The local API client does not take a context for every FS call; await
+	// stops the agent even when the call itself cannot be stopped.
+	entries, err := await(ctx, func() ([]Entry, error) {
+		return s.daemon.Search(ctx, in.Device, in.Path, in.Query, clamp(in.Limit, defaultSearchLimit, maxSearchLimit))
+	})
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, searchOut{}, fmt.Errorf("fs search cancelled: %w", ctxErr)
+		}
 		return nil, searchOut{}, err
 	}
 	if entries == nil {
@@ -200,7 +207,7 @@ type writeOut struct {
 	Bytes int    `json:"bytes" jsonschema:"how many bytes were written"`
 }
 
-func (s *Server) fsWrite(ctx context.Context, _ *sdk.CallToolRequest, in writeIn) (*sdk.CallToolResult, writeOut, error) {
+func (s *Server) fsWrite(ctx context.Context, req *sdk.CallToolRequest, in writeIn) (*sdk.CallToolResult, writeOut, error) {
 	data := []byte(in.Text)
 	if in.Encoding == "base64" {
 		decoded, err := base64.StdEncoding.DecodeString(in.Text)
@@ -214,7 +221,10 @@ func (s *Server) fsWrite(ctx context.Context, _ *sdk.CallToolRequest, in writeIn
 	if len(data) > maxReadBytes {
 		return nil, writeOut{}, fmt.Errorf("content is longer than %d bytes", maxReadBytes)
 	}
-	if err := s.authorize(ctx, "fs_write", agentpolicy.ActionWrite, in.Device, in.Path); err != nil {
+	if err := confirmAction(ctx, req, fmt.Sprintf("Write %d bytes to %q on %q?", len(data), in.Path, in.Device)); err != nil {
+		return nil, writeOut{}, err
+	}
+	if err := s.authorizeFor(ctx, req, "fs_write", agentpolicy.ActionWrite, in.Device, in.Path); err != nil {
 		return nil, writeOut{}, err
 	}
 	if err := s.daemon.Write(ctx, in.Device, in.Path, data, in.Append); err != nil {
@@ -232,8 +242,8 @@ type pathOut struct {
 	Path string `json:"path"`
 }
 
-func (s *Server) fsMkdir(ctx context.Context, _ *sdk.CallToolRequest, in mkdirIn) (*sdk.CallToolResult, pathOut, error) {
-	if err := s.authorize(ctx, "fs_mkdir", agentpolicy.ActionWrite, in.Device, in.Path); err != nil {
+func (s *Server) fsMkdir(ctx context.Context, req *sdk.CallToolRequest, in mkdirIn) (*sdk.CallToolResult, pathOut, error) {
+	if err := s.authorizeFor(ctx, req, "fs_mkdir", agentpolicy.ActionWrite, in.Device, in.Path); err != nil {
 		return nil, pathOut{}, err
 	}
 	if err := s.daemon.Mkdir(ctx, in.Device, in.Path); err != nil {
@@ -248,11 +258,14 @@ type moveIn struct {
 	To     string `json:"to" jsonschema:"the new absolute path or destination folder"`
 }
 
-func (s *Server) fsMove(ctx context.Context, _ *sdk.CallToolRequest, in moveIn) (*sdk.CallToolResult, pathOut, error) {
-	if err := s.authorize(ctx, "fs_move", agentpolicy.ActionWrite, in.Device, in.From); err != nil {
+func (s *Server) fsMove(ctx context.Context, req *sdk.CallToolRequest, in moveIn) (*sdk.CallToolResult, pathOut, error) {
+	if err := confirmAction(ctx, req, fmt.Sprintf("Move %q to %q on %q?", in.From, in.To, in.Device)); err != nil {
 		return nil, pathOut{}, err
 	}
-	if err := s.authorize(ctx, "fs_move", agentpolicy.ActionWrite, in.Device, in.To); err != nil {
+	if err := s.authorizeFor(ctx, req, "fs_move", agentpolicy.ActionWrite, in.Device, in.From); err != nil {
+		return nil, pathOut{}, err
+	}
+	if err := s.authorizeFor(ctx, req, "fs_move", agentpolicy.ActionWrite, in.Device, in.To); err != nil {
 		return nil, pathOut{}, err
 	}
 	if err := s.daemon.Move(ctx, in.Device, in.From, in.To); err != nil {
@@ -276,16 +289,19 @@ type transferOut struct {
 	Move  bool     `json:"move"`
 }
 
-func (s *Server) fsTransfer(ctx context.Context, _ *sdk.CallToolRequest, in transferIn) (*sdk.CallToolResult, transferOut, error) {
+func (s *Server) fsTransfer(ctx context.Context, req *sdk.CallToolRequest, in transferIn) (*sdk.CallToolResult, transferOut, error) {
 	if len(in.Paths) == 0 {
 		return nil, transferOut{}, fmt.Errorf("no paths to transfer")
 	}
+	if err := confirmAction(ctx, req, fmt.Sprintf("Transfer %d path(s) from %q to %q?", len(in.Paths), in.From, in.To)); err != nil {
+		return nil, transferOut{}, err
+	}
 	for _, p := range in.Paths {
-		if err := s.authorize(ctx, "fs_transfer", agentpolicy.ActionWrite, in.From, p); err != nil {
+		if err := s.authorizeFor(ctx, req, "fs_transfer", agentpolicy.ActionWrite, in.From, p); err != nil {
 			return nil, transferOut{}, err
 		}
 	}
-	if err := s.authorize(ctx, "fs_transfer", agentpolicy.ActionWrite, in.To, in.Dir); err != nil {
+	if err := s.authorizeFor(ctx, req, "fs_transfer", agentpolicy.ActionWrite, in.To, in.Dir); err != nil {
 		return nil, transferOut{}, err
 	}
 	if err := s.daemon.Transfer(ctx, in.From, in.Paths, in.To, in.Dir, in.Move); err != nil {
@@ -304,8 +320,8 @@ type clipsOut struct {
 	Clips []Clip `json:"clips" jsonschema:"the recent clipboard entries, newest first"`
 }
 
-func (s *Server) clipboardHistory(ctx context.Context, _ *sdk.CallToolRequest, in clipsIn) (*sdk.CallToolResult, clipsOut, error) {
-	if err := s.authorize(ctx, "clipboard_history", agentpolicy.ActionRead, "", ""); err != nil {
+func (s *Server) clipboardHistory(ctx context.Context, req *sdk.CallToolRequest, in clipsIn) (*sdk.CallToolResult, clipsOut, error) {
+	if err := s.authorizeFor(ctx, req, "clipboard_history", agentpolicy.ActionRead, "", ""); err != nil {
 		return nil, clipsOut{}, err
 	}
 	clips, err := s.daemon.Clips(ctx, clamp(in.Limit, defaultClipsLimit, maxClipsLimit))
@@ -323,8 +339,8 @@ type clipOut struct {
 	Clip
 }
 
-func (s *Server) clipboardGet(ctx context.Context, _ *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, clipOut, error) {
-	if err := s.authorize(ctx, "clipboard_get", agentpolicy.ActionRead, "", ""); err != nil {
+func (s *Server) clipboardGet(ctx context.Context, req *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, clipOut, error) {
+	if err := s.authorizeFor(ctx, req, "clipboard_get", agentpolicy.ActionRead, "", ""); err != nil {
 		return nil, clipOut{}, err
 	}
 	clips, err := s.daemon.Clips(ctx, maxClipsLimit)
@@ -343,11 +359,15 @@ type setClipIn struct {
 	Text string `json:"text" jsonschema:"the text to put on the clipboard"`
 }
 
-func (s *Server) clipboardSet(ctx context.Context, _ *sdk.CallToolRequest, in setClipIn) (*sdk.CallToolResult, noInput, error) {
+func (s *Server) clipboardSet(ctx context.Context, req *sdk.CallToolRequest, in setClipIn) (*sdk.CallToolResult, noInput, error) {
 	if strings.TrimSpace(in.Text) == "" {
 		return nil, noInput{}, fmt.Errorf("empty text")
 	}
-	if err := s.authorize(ctx, "clipboard_set", agentpolicy.ActionWrite, "", ""); err != nil {
+	// The text itself is never shown in the question: it may be a secret.
+	if err := confirmAction(ctx, req, fmt.Sprintf("Replace this device's clipboard with %d characters?", len(in.Text))); err != nil {
+		return nil, noInput{}, err
+	}
+	if err := s.authorizeFor(ctx, req, "clipboard_set", agentpolicy.ActionWrite, "", ""); err != nil {
 		return nil, noInput{}, err
 	}
 	if err := s.daemon.SetClip(ctx, in.Text); err != nil {
@@ -362,8 +382,8 @@ type notifyIn struct {
 	Body   string `json:"body,omitempty" jsonschema:"the notification body"`
 }
 
-func (s *Server) notifySend(ctx context.Context, _ *sdk.CallToolRequest, in notifyIn) (*sdk.CallToolResult, noInput, error) {
-	if err := s.authorize(ctx, "notify_send", agentpolicy.ActionWrite, in.Device, ""); err != nil {
+func (s *Server) notifySend(ctx context.Context, req *sdk.CallToolRequest, in notifyIn) (*sdk.CallToolResult, noInput, error) {
+	if err := s.authorizeFor(ctx, req, "notify_send", agentpolicy.ActionWrite, in.Device, ""); err != nil {
 		return nil, noInput{}, err
 	}
 	if err := s.daemon.Notify(ctx, in.Device, in.Title, in.Body); err != nil {
@@ -377,8 +397,8 @@ type openIn struct {
 	Path   string `json:"path" jsonschema:"the absolute path to open"`
 }
 
-func (s *Server) uiOpen(ctx context.Context, _ *sdk.CallToolRequest, in openIn) (*sdk.CallToolResult, noInput, error) {
-	if err := s.authorize(ctx, "ui_open", agentpolicy.ActionWrite, in.Device, in.Path); err != nil {
+func (s *Server) uiOpen(ctx context.Context, req *sdk.CallToolRequest, in openIn) (*sdk.CallToolResult, noInput, error) {
+	if err := s.authorizeFor(ctx, req, "ui_open", agentpolicy.ActionWrite, in.Device, in.Path); err != nil {
 		return nil, noInput{}, err
 	}
 	if err := s.daemon.Open(ctx, in.Device, in.Path); err != nil {
@@ -401,8 +421,8 @@ type captureOut struct {
 	Summary string `json:"summary"`
 }
 
-func (s *Server) screenCapture(ctx context.Context, _ *sdk.CallToolRequest, in captureIn) (*sdk.CallToolResult, captureOut, error) {
-	if err := s.authorize(ctx, "screen_capture", agentpolicy.ActionRead, in.Device, ""); err != nil {
+func (s *Server) screenCapture(ctx context.Context, req *sdk.CallToolRequest, in captureIn) (*sdk.CallToolResult, captureOut, error) {
+	if err := s.authorizeFor(ctx, req, "screen_capture", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, captureOut{}, err
 	}
 	raw, err := s.daemon.Screen(ctx, in.Device, clamp(in.MaxWidth, defaultCaptureWidth, defaultCaptureWidth), 16<<20)
@@ -426,8 +446,8 @@ func (s *Server) screenCapture(ctx context.Context, _ *sdk.CallToolRequest, in c
 
 // --- commands --------------------------------------------------------------
 
-func (s *Server) commandList(ctx context.Context, _ *sdk.CallToolRequest, in deviceIn) (*sdk.CallToolResult, []Command, error) {
-	if err := s.authorize(ctx, "command_list", agentpolicy.ActionRead, in.Device, ""); err != nil {
+func (s *Server) commandList(ctx context.Context, req *sdk.CallToolRequest, in deviceIn) (*sdk.CallToolResult, []Command, error) {
+	if err := s.authorizeFor(ctx, req, "command_list", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, nil, err
 	}
 	commands, err := s.daemon.Commands(ctx, in.Device)
@@ -445,8 +465,11 @@ type runIn struct {
 	Command string `json:"command" jsonschema:"the name of a command the device offers"`
 }
 
-func (s *Server) commandRun(ctx context.Context, _ *sdk.CallToolRequest, in runIn) (*sdk.CallToolResult, noInput, error) {
-	if err := s.authorize(ctx, "command_run", agentpolicy.ActionExecute, in.Device, ""); err != nil {
+func (s *Server) commandRun(ctx context.Context, req *sdk.CallToolRequest, in runIn) (*sdk.CallToolResult, noInput, error) {
+	if err := confirmAction(ctx, req, fmt.Sprintf("Run the command %q on %q?", in.Command, in.Device)); err != nil {
+		return nil, noInput{}, err
+	}
+	if err := s.authorizeFor(ctx, req, "command_run", agentpolicy.ActionExecute, in.Device, ""); err != nil {
 		return nil, noInput{}, err
 	}
 	if err := s.daemon.Run(ctx, in.Device, in.Command); err != nil {
@@ -461,8 +484,8 @@ type recipesIn struct {
 	Device string `json:"device,omitempty" jsonschema:"the device to ask; empty means this device"`
 }
 
-func (s *Server) computeRecipes(ctx context.Context, _ *sdk.CallToolRequest, in recipesIn) (*sdk.CallToolResult, []compute.Info, error) {
-	if err := s.authorize(ctx, "compute_recipes", agentpolicy.ActionRead, in.Device, ""); err != nil {
+func (s *Server) computeRecipes(ctx context.Context, req *sdk.CallToolRequest, in recipesIn) (*sdk.CallToolResult, []compute.Info, error) {
+	if err := s.authorizeFor(ctx, req, "compute_recipes", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, nil, err
 	}
 	recipes, err := s.daemon.ComputeRecipes(ctx, s.policyDevice(ctx, in.Device))
@@ -481,8 +504,8 @@ type submitIn struct {
 	Args   map[string]string `json:"args,omitempty" jsonschema:"the recipe inputs"`
 }
 
-func (s *Server) computeSubmit(ctx context.Context, _ *sdk.CallToolRequest, in submitIn) (*sdk.CallToolResult, compute.Task, error) {
-	if err := s.authorize(ctx, "compute_submit", agentpolicy.ActionExecute, in.Device, ""); err != nil {
+func (s *Server) computeSubmit(ctx context.Context, req *sdk.CallToolRequest, in submitIn) (*sdk.CallToolResult, compute.Task, error) {
+	if err := s.authorizeFor(ctx, req, "compute_submit", agentpolicy.ActionExecute, in.Device, ""); err != nil {
 		return nil, compute.Task{}, err
 	}
 	task, err := s.daemon.ComputeSubmit(ctx, s.policyDevice(ctx, in.Device), compute.SubmitRequest{Recipe: in.Recipe, Args: in.Args})
@@ -497,8 +520,8 @@ type taskIn struct {
 	ID     string `json:"id" jsonschema:"the compute task id"`
 }
 
-func (s *Server) computeStatus(ctx context.Context, _ *sdk.CallToolRequest, in taskIn) (*sdk.CallToolResult, compute.Task, error) {
-	if err := s.authorize(ctx, "compute_status", agentpolicy.ActionRead, in.Device, ""); err != nil {
+func (s *Server) computeStatus(ctx context.Context, req *sdk.CallToolRequest, in taskIn) (*sdk.CallToolResult, compute.Task, error) {
+	if err := s.authorizeFor(ctx, req, "compute_status", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, compute.Task{}, err
 	}
 	task, err := s.daemon.ComputeStatus(ctx, s.policyDevice(ctx, in.Device), in.ID)
@@ -523,11 +546,11 @@ type logsOut struct {
 	More       bool   `json:"more" jsonschema:"whether more output is left"`
 }
 
-func (s *Server) computeLogs(ctx context.Context, _ *sdk.CallToolRequest, in logsIn) (*sdk.CallToolResult, logsOut, error) {
+func (s *Server) computeLogs(ctx context.Context, req *sdk.CallToolRequest, in logsIn) (*sdk.CallToolResult, logsOut, error) {
 	if in.Offset < 0 {
 		in.Offset = 0
 	}
-	if err := s.authorize(ctx, "compute_logs", agentpolicy.ActionRead, in.Device, ""); err != nil {
+	if err := s.authorizeFor(ctx, req, "compute_logs", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, logsOut{}, err
 	}
 	data, more, err := s.daemon.ComputeLogs(ctx, s.policyDevice(ctx, in.Device), in.ID, in.Offset, clamp(in.MaxBytes, defaultLogBytes, maxLogBytes))
@@ -537,8 +560,8 @@ func (s *Server) computeLogs(ctx context.Context, _ *sdk.CallToolRequest, in log
 	return nil, logsOut{ID: in.ID, Offset: in.Offset, NextOffset: in.Offset + int64(len(data)), Data: string(data), More: more}, nil
 }
 
-func (s *Server) computeCancel(ctx context.Context, _ *sdk.CallToolRequest, in taskIn) (*sdk.CallToolResult, noInput, error) {
-	if err := s.authorize(ctx, "compute_cancel", agentpolicy.ActionExecute, in.Device, ""); err != nil {
+func (s *Server) computeCancel(ctx context.Context, req *sdk.CallToolRequest, in taskIn) (*sdk.CallToolResult, noInput, error) {
+	if err := s.authorizeFor(ctx, req, "compute_cancel", agentpolicy.ActionExecute, in.Device, ""); err != nil {
 		return nil, noInput{}, err
 	}
 	if err := s.daemon.ComputeCancel(ctx, s.policyDevice(ctx, in.Device), in.ID); err != nil {
@@ -563,11 +586,11 @@ type uiTreeOut struct {
 // that owns the screen decides whether the agent may read it: this process
 // asks no local approval for a remote read, so the person in front of the
 // device is the one who is asked.
-func (s *Server) deviceUITree(ctx context.Context, _ *sdk.CallToolRequest, in uiTreeIn) (*sdk.CallToolResult, uiTreeOut, error) {
+func (s *Server) deviceUITree(ctx context.Context, req *sdk.CallToolRequest, in uiTreeIn) (*sdk.CallToolResult, uiTreeOut, error) {
 	if in.Device == "" || in.Device == "self" {
 		return nil, uiTreeOut{}, fmt.Errorf("name the device whose UI tree to read")
 	}
-	if err := s.authorize(ctx, "device_ui_tree", agentpolicy.ActionRead, in.Device, ""); err != nil {
+	if err := s.authorizeFor(ctx, req, "device_ui_tree", agentpolicy.ActionRead, in.Device, ""); err != nil {
 		return nil, uiTreeOut{}, err
 	}
 	ans, err := s.daemon.UITree(ctx, in.Device)
@@ -589,19 +612,35 @@ type gestureIn struct {
 	Text       string `json:"text,omitempty" jsonschema:"the text for op=text"`
 }
 
+type gestureOut struct {
+	Device string `json:"device"`
+	Op     string `json:"op"`
+	Done   bool   `json:"done" jsonschema:"whether the device accepted the gesture"`
+	Note   string `json:"note,omitempty" jsonschema:"what to do next"`
+}
+
 // deviceGesture controls another device's screen. The approval is asked by the
 // device that carries the gesture out (its own broker, or this daemon for an
 // adb device), never twice for one request.
-func (s *Server) deviceGesture(ctx context.Context, _ *sdk.CallToolRequest, in gestureIn) (*sdk.CallToolResult, noInput, error) {
+func (s *Server) deviceGesture(ctx context.Context, req *sdk.CallToolRequest, in gestureIn) (*sdk.CallToolResult, gestureOut, error) {
 	if in.Device == "" || in.Device == "self" {
-		return nil, noInput{}, fmt.Errorf("name the device to control")
+		return nil, gestureOut{}, fmt.Errorf("name the device to control")
+	}
+	if err := cancelled(ctx, "gesture"); err != nil {
+		return nil, gestureOut{}, err
 	}
 	if err := s.daemon.Gesture(ctx, ipc.DeviceGesture{
 		Device: in.Device, Op: in.Op,
 		X: in.X, Y: in.Y, X2: in.X2, Y2: in.Y2,
 		DurationMs: in.DurationMs, Key: in.Key, Text: in.Text,
 	}); err != nil {
-		return nil, noInput{}, err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, gestureOut{}, fmt.Errorf("gesture interrupted after it was sent: it may already have happened and cannot be undone: %w", ctxErr)
+		}
+		return nil, gestureOut{}, err
 	}
-	return nil, noInput{}, nil
+	return nil, gestureOut{
+		Device: in.Device, Op: in.Op, Done: true,
+		Note: "a gesture cannot be undone; capture the screen again to see the result",
+	}, nil
 }

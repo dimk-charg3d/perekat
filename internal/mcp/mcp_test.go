@@ -41,7 +41,12 @@ type fakeDaemon struct {
 	more     bool
 	png      []byte
 	err      error
-	decision agentpolicy.Decision
+	audit    []agentpolicy.AuditEntry
+	// screenBlock makes Screen wait for the context, for cancellation tests;
+	// screenStarted is pinged when it begins.
+	screenBlock   bool
+	screenStarted chan struct{}
+	decision      agentpolicy.Decision
 	// auth, when set, is the real policy the tool asks, such as a Broker.
 	auth func(context.Context, agentpolicy.Request) (agentpolicy.Result, error)
 
@@ -112,9 +117,23 @@ func (f *fakeDaemon) Notify(context.Context, string, string, string) error { ret
 
 func (f *fakeDaemon) Open(context.Context, string, string) error { return f.err }
 
-func (f *fakeDaemon) Screen(_ context.Context, device string, maxWidth int, _ int64) ([]byte, error) {
+func (f *fakeDaemon) Screen(ctx context.Context, device string, maxWidth int, _ int64) ([]byte, error) {
 	f.gotDevice, f.gotLimit = device, maxWidth
+	if f.screenBlock {
+		if f.screenStarted != nil {
+			select {
+			case f.screenStarted <- struct{}{}:
+			default:
+			}
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return f.png, f.err
+}
+
+func (f *fakeDaemon) Audit(context.Context, int, int) ([]agentpolicy.AuditEntry, error) {
+	return f.audit, f.err
 }
 
 func (f *fakeDaemon) Commands(context.Context, string) ([]Command, error) {
