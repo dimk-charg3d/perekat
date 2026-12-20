@@ -79,7 +79,7 @@ func (o *OpenAI) Chat(ctx context.Context, req Request, onText func(string)) (Re
 		return Response{}, statusError("openai", resp)
 	}
 	if stream {
-		return parseOASSE(resp.Body, onText)
+		return parseOASSE(ctx, resp.Body, onText)
 	}
 	return parseOAResponse(resp.Body)
 }
@@ -286,8 +286,9 @@ type oaChunk struct {
 }
 
 // parseOASSE reads a server-sent event stream, calling onText for each text
-// delta and assembling the final answer, tool calls included.
-func parseOASSE(r io.Reader, onText func(string)) (Response, error) {
+// delta and assembling the final answer, tool calls included. A context that
+// ends mid-event reports its cause, not the truncated event.
+func parseOASSE(ctx context.Context, r io.Reader, onText func(string)) (Response, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 8<<20)
 	var out Response
@@ -305,6 +306,11 @@ func parseOASSE(r io.Reader, onText func(string)) (Response, error) {
 		}
 		var chunk oaChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			// A canceled request cuts the body mid-event, so the last line
+			// is partial JSON. The context cause is the real reason.
+			if cerr := ctx.Err(); cerr != nil {
+				return out, fmt.Errorf("openai: %w", cerr)
+			}
 			return out, fmt.Errorf("openai: bad stream event: %w", err)
 		}
 		if chunk.Error != nil {
@@ -346,6 +352,9 @@ func parseOASSE(r io.Reader, onText func(string)) (Response, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return out, fmt.Errorf("openai: %w", cerr)
+		}
 		return out, fmt.Errorf("openai: %w", err)
 	}
 	out.Message = Message{Role: RoleAssistant, Parts: []Part{TextPart(text.String())}}

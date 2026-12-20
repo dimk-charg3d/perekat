@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -353,4 +354,54 @@ func TestValidateBaseURL(t *testing.T) {
 			t.Errorf("ValidateBaseURL(%q, %v) = %q, %v", c.url, c.allowLAN, got, err)
 		}
 	}
+}
+
+// TestOpenAISSEStalledReportsContext checks that a stream cut off by the
+// caller's context reports the context cause, not a truncated JSON event.
+func TestOpenAISSEStalledReportsContext(t *testing.T) {
+	req := Request{Model: "m", Messages: []Message{UserMessage("hi")}}
+	run := func(t *testing.T, ctx context.Context) error {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, `data: {"choices":[{"delta":{"content":"par`)
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		defer close(release)
+		defer srv.Close()
+		client, err := NewOpenAI(srv.URL, testOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Chat(ctx, req, func(string) {})
+		return err
+	}
+
+	t.Run("deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		if err := run(t, ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Chat = %v, want DeadlineExceeded", err)
+		}
+	})
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			cancel()
+		}()
+		err := run(t, ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Chat = %v, want Canceled", err)
+		}
+		if strings.Contains(err.Error(), "bad stream event") {
+			t.Fatalf("Chat = %v, want the context cause, not a truncated event", err)
+		}
+	})
 }
