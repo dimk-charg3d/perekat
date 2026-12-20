@@ -1,0 +1,18 @@
+[Unit]
+Description=Perekat device link daemon
+Documentation=https://github.com/charg3d/perekat
+After=network-online.target
+Wants=network-online.target
+# Stop a crash loop from spinning: five starts a minute, then give up.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# @BINDIR@ is replaced at install time, like in perekat.desktop.
+ExecStart=@BINDIR@/perekat daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
