@@ -106,6 +106,9 @@ func (s *Service) list(ctx context.Context, path string) (Result, error) {
 	}
 
 	res := Result{Path: path, Parent: filepath.Dir(path)}
+	// A listing is usually served whole, so size the slice for it once
+	// instead of growing it entry by entry.
+	res.Entries = make([]Entry, 0, min(len(dir), s.maxEntries()))
 	if res.Parent == path {
 		// The top of a drive leads to the list of drives; the top of the
 		// only tree leads nowhere.
@@ -236,17 +239,49 @@ func (s *Service) Read(ctx context.Context, path string, offset int64, length in
 	if length <= 0 || length > s.chunk() {
 		length = s.chunk()
 	}
-	f, err := OpenRegular(path, os.O_RDONLY, 0)
-	if err != nil {
-		return nil, Plain(err)
-	}
-	defer f.Close()
 	buf := make([]byte, length)
-	n, err := f.ReadAt(buf, offset)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, Plain(err)
+	n, err := s.readAt(ctx, path, offset, buf)
+	if err != nil {
+		return nil, err
 	}
 	return buf[:n], nil
+}
+
+// ReadInto reads at most len(dst) bytes (and at most one chunk) of a file from
+// offset into dst. It is Read for a caller that already owns a buffer, such as
+// a pooled one, so the content does not allocate.
+func (s *Service) ReadInto(ctx context.Context, path string, offset int64, dst []byte) (int, error) {
+	path, err := s.Resolve(path)
+	if err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(dst) > s.chunk() {
+		dst = dst[:s.chunk()]
+	}
+	return s.readAt(ctx, path, offset, dst)
+}
+
+// readAt reads into dst from a path that is already resolved and allowed.
+func (s *Service) readAt(ctx context.Context, path string, offset int64, dst []byte) (int, error) {
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	f, err := OpenRegular(path, os.O_RDONLY, 0)
+	if err != nil {
+		return 0, Plain(err)
+	}
+	defer f.Close()
+	n, err := f.ReadAt(dst, offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, Plain(err)
+	}
+	return n, nil
 }
 
 // Write puts data into an existing file at offset.
@@ -542,7 +577,7 @@ func copyTree(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, src)
+	_, err = copyBuffered(dst, src)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}

@@ -173,7 +173,7 @@ func (s *Service) Zip(ctx context.Context, paths []string, dir string) (string, 
 				return err
 			}
 			defer f.Close()
-			_, err = io.Copy(w, f)
+			_, err = copyBuffered(w, f)
 			return err
 		})
 		if err != nil {
@@ -224,7 +224,7 @@ func (s *Service) Unzip(ctx context.Context, archive, dir string) (string, error
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(f, r)
+		_, err = copyBuffered(f, r)
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}

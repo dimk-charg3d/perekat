@@ -47,7 +47,16 @@ var errStreamHeaderTooLarge = errors.New("stream request is too large")
 // bufio.Reader.ReadBytes it returns a last line at EOF together with io.EOF,
 // but it never buffers more than limit bytes.
 func readStreamLine(br *bufio.Reader, limit int) ([]byte, error) {
-	var line []byte
+	return readStreamLineInto(br, limit, nil)
+}
+
+// readStreamLineInto is readStreamLine with a caller-owned buffer: the line is
+// appended to reuse and the same slice is returned, so a stream that serves
+// many requests in a row allocates only while the line grows. The returned
+// bytes are valid until reuse is written to again; the caller must not keep
+// them past that point.
+func readStreamLineInto(br *bufio.Reader, limit int, reuse []byte) ([]byte, error) {
+	line := reuse[:0]
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if len(line)+len(chunk) > limit {
@@ -289,6 +298,17 @@ const (
 	MinScreenTimeout     = time.Second
 )
 
+// screenReaders reuses the buffered reader of screen.v1 streams. A screen
+// request is a single small header line, but every capture would otherwise
+// allocate a fresh 4 KiB buffer for it.
+var screenReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(emptyReader{}, 4096) }}
+
+// emptyReader is the idle source of a pooled buffered reader: Reset needs some
+// reader, and this one holds nothing, so the pool does not keep a stream alive.
+type emptyReader struct{}
+
+func (emptyReader) Read([]byte) (int, error) { return 0, io.EOF }
+
 // screenRequest is the header line of a screen.v1 stream.
 type screenRequest struct {
 	MaxWidth  int    `json:"maxWidth,omitempty"`
@@ -314,7 +334,12 @@ type screenHeader struct {
 // a timeout so a stuck platform tool cannot hold the stream forever.
 func ScreenHandler(authorize func(context.Context) error, capture func(context.Context) ([]byte, error)) stream.ServiceHandler {
 	return func(ctx context.Context, s stream.Stream) error {
-		br := bufio.NewReaderSize(s, 4096)
+		br := screenReaders.Get().(*bufio.Reader)
+		br.Reset(s)
+		defer func() {
+			br.Reset(emptyReader{})
+			screenReaders.Put(br)
+		}()
 		line, err := readStreamLine(br, maxStreamHeader)
 		if err != nil && !errors.Is(err, io.EOF) {
 			return fmt.Errorf("screen stream: read request: %w", err)
@@ -446,6 +471,9 @@ func EncodeScreen(raw []byte, maxW, maxH, maxBytes int, format string, quality i
 		img = scaleImage(img, width, height)
 	}
 	var out bytes.Buffer
+	// The re-encoded picture is usually smaller than the capture it came
+	// from; growing once up front avoids the repeated doubling of Buffer.
+	out.Grow(min(maxBytes, len(raw)))
 	if format == "png" {
 		err = png.Encode(&out, img)
 	} else {
@@ -464,8 +492,12 @@ func EncodeScreen(raw []byte, maxW, maxH, maxBytes int, format string, quality i
 // skipping would alias.
 func scaleImage(img image.Image, w, h int) image.Image {
 	b := img.Bounds()
-	sw, sh := b.Dx(), b.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if src, ok := img.(*image.RGBA); ok {
+		scaleRGBA(src, dst, b, w, h)
+		return dst
+	}
+	sw, sh := b.Dx(), b.Dy()
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			var r, g, bl, a uint32
@@ -479,6 +511,47 @@ func scaleImage(img image.Image, w, h int) image.Image {
 		}
 	}
 	return dst
+}
+
+// scaleRGBA is scaleImage for an *image.RGBA source. It reads the four samples
+// straight from Pix: going through image.Image.At boxes every sample in a
+// color.Color interface, which was millions of allocations per capture.
+func scaleRGBA(src, dst *image.RGBA, b image.Rectangle, w, h int) {
+	sw, sh := b.Dx(), b.Dy()
+	offsets := [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
+	// A sample position depends on one axis only, so the columns and rows are
+	// worked out once instead of four times per output pixel.
+	xs := make([][4]int, w)
+	ys := make([][4]int, h)
+	for x := range xs {
+		for k, o := range offsets {
+			xs[x][k] = min(b.Min.X+int((float64(x)+o[0])*float64(sw)/float64(w)), b.Max.X-1)
+		}
+	}
+	for y := range ys {
+		for k, o := range offsets {
+			ys[y][k] = min(b.Min.Y+int((float64(y)+o[1])*float64(sh)/float64(h)), b.Max.Y-1)
+		}
+	}
+	for y := 0; y < h; y++ {
+		row := ys[y]
+		for x := 0; x < w; x++ {
+			col := xs[x]
+			var r, g, bl, a uint32
+			for k := 0; k < 4; k++ {
+				i := src.PixOffset(col[k], row[k])
+				r += uint32(src.Pix[i])
+				g += uint32(src.Pix[i+1])
+				bl += uint32(src.Pix[i+2])
+				a += uint32(src.Pix[i+3])
+			}
+			j := dst.PixOffset(x, y)
+			dst.Pix[j+0] = uint8(r >> 2)
+			dst.Pix[j+1] = uint8(g >> 2)
+			dst.Pix[j+2] = uint8(bl >> 2)
+			dst.Pix[j+3] = uint8(a >> 2)
+		}
+	}
 }
 
 // ScreenOptions bounds a screenshot a client asks for.
