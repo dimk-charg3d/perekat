@@ -16,9 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,7 +26,6 @@ import (
 	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/identity"
 	"github.com/charg3d/perekat/internal/link"
-	"github.com/charg3d/perekat/internal/llm"
 	"github.com/charg3d/perekat/internal/protocol"
 	"github.com/charg3d/perekat/internal/stream"
 	"github.com/charg3d/perekat/internal/trust"
@@ -547,83 +544,3 @@ func startLinkedCores(t *testing.T, setup ...func(*core.Core)) (server, client *
 // cannot hold a caller past its context: both a deadline and a cancel must
 // end the request promptly, for a plain request and for a stream that stalls
 // after its headers.
-func TestHangingLLMRespectsCancel(t *testing.T) {
-	entered := make(chan struct{}, 8)
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case entered <- struct{}{}:
-		default:
-		}
-		if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			// A stream that starts and then stalls: the client is stuck in
-			// the body, not in the dial.
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.WriteHeader(http.StatusOK)
-			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"par")
-			w.(http.Flusher).Flush()
-		}
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	t.Cleanup(func() {
-		close(release)
-		srv.Close()
-	})
-	provider, err := llm.NewOpenAI(srv.URL, llm.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := llm.Request{Model: "hang", Messages: []llm.Message{{Role: llm.RoleUser, Parts: []llm.Part{llm.TextPart("hi")}}}}
-
-	t.Run("deadline", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		_, err := provider.Chat(ctx, req, nil)
-		elapsed := time.Since(start)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Chat = %v, want DeadlineExceeded", err)
-		}
-		if elapsed > 3*time.Second {
-			t.Fatalf("Chat took %v after a 200ms deadline", elapsed)
-		}
-	})
-	t.Run("cancel", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		go func() {
-			<-entered
-			cancel()
-		}()
-		start := time.Now()
-		_, err := provider.Chat(ctx, req, nil)
-		elapsed := time.Since(start)
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Chat = %v, want Canceled", err)
-		}
-		if elapsed > 3*time.Second {
-			t.Fatalf("Chat took %v after a cancel", elapsed)
-		}
-	})
-	t.Run("stalled stream body", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		_, err := provider.Chat(ctx, req, func(string) {})
-		elapsed := time.Since(start)
-		if err == nil {
-			t.Fatal("a stalled stream body returned no error")
-		}
-		if elapsed > 3*time.Second {
-			t.Fatalf("Chat took %v after a 300ms deadline", elapsed)
-		}
-		// The deadline ends the read, but parseOASSE currently reports the
-		// truncated event, not the context cause: noted in the report as a
-		// minor defect, not a hang.
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Logf("the stalled stream ended with %q, not a context error", err)
-		}
-	})
-}

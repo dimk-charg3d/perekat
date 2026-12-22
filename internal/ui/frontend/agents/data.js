@@ -13,24 +13,18 @@
 //   GET  /agent/mcp                          AgentMCP()
 //   PUT  /agent/mcp                          SaveAgentMCP(http)
 //   POST /agent/mcp/check                    CheckAgentMCP()
-//   GET  /llm/models                         LLMModels()
-//   POST /llm/ask                            Ask(request)
 //   GET  /screen?device=<id>                  Screen(id)
 //   GET  /adb/devices                        ADBDevices()
 //
 // A decision is "allow_once", "allow_15m" or "deny" (spec §7.3).
 //
-// The local AI and the screenshot are optional routes: the page opens without
-// them and says so, exactly as it does for the broker.
+// The screenshot is an optional route: the page opens without it and says so,
+// exactly as it does for the broker.
 
 const agentData = (() => {
   const web = !!api.web;
   const app = window.go && window.go.main && window.go.main.App;
-  const runtime = window.runtime;
   const token = () => location.hash.slice(1);
-  // askDeltaEvent carries one piece of a streamed answer from the desktop
-  // binding; cmd/perekat-gui/agent_bindings.go emits the same name.
-  const askDeltaEvent = "agent:ask:delta";
 
   // errorOf keeps the HTTP status and, when the daemon sent its JSON
   // envelope, the machine-readable code, so the page can act on a 403
@@ -124,95 +118,9 @@ const agentData = (() => {
     mcp: () => call(["AgentMCP"], "GET", "/agent/mcp"),
     saveMCP: (http) => call(["SaveAgentMCP"], "PUT", "/agent/mcp", { http }, [http]),
     checkMCP: () => call(["CheckAgentMCP"], "POST", "/agent/mcp/check"),
-    models: () => call(["LLMModels"], "GET", "/llm/models"),
     adbDevices: () => call(["ADBDevices"], "GET", "/adb/devices"),
-    ask,
     screen,
   };
-
-  // ask sends one question to the local model. In the web API an answer may
-  // stream as server-sent events; onDelta receives each text delta. The
-  // answer resolves to {ok:true, value:{text, image}}. A missing route is
-  // reported, never answered with made-up text.
-  async function ask(body, onDelta) {
-    if (app) {
-      if (typeof app.Ask !== "function") return { ok: false, missing: true };
-      // The desktop binding streams through Wails events rather than an
-      // HTTP body; subscribe for the length of this one question.
-      let off = null;
-      if (onDelta && runtime && typeof runtime.EventsOn === "function") {
-        off = runtime.EventsOn(askDeltaEvent, (delta) => {
-          if (typeof delta === "string" && delta) onDelta(delta);
-        });
-      }
-      try {
-        return { ok: true, value: await app.Ask(body) };
-      } catch (err) {
-        return appError(err);
-      } finally {
-        if (typeof off === "function") off();
-      }
-    }
-    if (!web) return { ok: false, missing: true };
-    try {
-      const res = await fetch("/api/llm/ask", {
-        method: "POST",
-        headers: { "X-Perekat-Token": token(), "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (res.status === 404 || res.status === 405) return { ok: false, missing: true };
-      if (!res.ok) return errorOf((await res.text()).trim(), res.status, res.statusText);
-      const type = res.headers.get("Content-Type") || "";
-      if (type.includes("text/event-stream") && res.body) return { ok: true, value: await readAskStream(res.body, onDelta) };
-      const raw = (await res.text()).trim();
-      return { ok: true, value: raw ? JSON.parse(raw) : null };
-    } catch (err) {
-      return { ok: false, error: String(err) };
-    }
-  }
-
-  // readAskStream reads "data:" JSON events until the stream ends. An event is
-  // {delta} for one piece of text, {text} for a whole answer, {image} for a
-  // picture and {error} for a failure.
-  async function readAskStream(stream, onDelta) {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    const answer = { text: "", image: "" };
-    const handle = (data) => {
-      if (!data || data === "[DONE]") return null;
-      let ev;
-      try {
-        ev = JSON.parse(data);
-      } catch (err) {
-        return null;
-      }
-      if (ev.error) return String(ev.error);
-      if (typeof ev.delta === "string") {
-        answer.text += ev.delta;
-        if (onDelta) onDelta(ev.delta);
-      }
-      if (typeof ev.text === "string") answer.text = ev.text;
-      if (typeof ev.image === "string") answer.image = ev.image;
-      return null;
-    };
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let cut;
-      while ((cut = buffer.indexOf("\n\n")) >= 0) {
-        const frame = buffer.slice(0, cut);
-        buffer = buffer.slice(cut + 2);
-        for (const line of frame.split("\n")) {
-          if (!line.startsWith("data:")) continue;
-          const err = handle(line.slice(5).trim());
-          if (err) throw new Error(err);
-        }
-      }
-    }
-    return answer;
-  }
 
   // screen reads one frame of a device. The web API answers a picture, so it
   // becomes an object URL the page can show; a desktop binding may answer a

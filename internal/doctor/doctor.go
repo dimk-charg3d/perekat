@@ -103,7 +103,6 @@ var definitions = []definition{
 	{"network", checkNetwork},
 	{"firewall", checkFirewall},
 	{"mdns", checkMDNS},
-	{"llm-ports", checkLLMPorts},
 	{"certificates", checkCertificates},
 	{"shares", checkShares},
 	{"mcp-config", checkMCPConfig},

@@ -117,7 +117,6 @@ type options struct {
 	compute *compute.Manager
 	mcp     MCPBridge
 	adb     *adb.Client
-	llm     LLMBackend
 }
 
 // WithAgent adds the agent approval and audit routes, backed by b. Without it
@@ -143,12 +142,6 @@ func WithMCP(bridge MCPBridge) Option {
 	return func(o *options) { o.mcp = bridge }
 }
 
-// WithLLM adds the local AI routes (models and one streamed question), backed
-// by backend. Without it they answer 503.
-func WithLLM(backend LLMBackend) Option {
-	return func(o *options) { o.llm = backend }
-}
-
 // newServer registers the built-in routes in a Server.
 func newServer(c *core.Core, opts ...Option) *Server {
 	var o options
@@ -169,7 +162,6 @@ func newServer(c *core.Core, opts ...Option) *Server {
 		registerEventRoutes(c),
 		registerAgentRoutes(c, o.agent, o.compute, o.mcp),
 		registerComputeRoutes(c, o.compute),
-		registerLLMRoutes(o.llm),
 	} {
 		for _, r := range group {
 			s.Handle(r.Method, r.Pattern, r.Handler)

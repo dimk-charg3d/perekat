@@ -74,9 +74,7 @@ For AI agents:
   perekat mcp test [<client>] [--json]   check the config and the server end to end
 
 Local AI, offline:
-  perekat ask [-device <id>] [-model <name>] [--json] "<question>"
                             ask a local model, optionally about a device
-  perekat llm doctor        check for a local model server (Ollama, llama.cpp, LM Studio)
   perekat agent policy [read-only|workspace|interactive]
                             show or change what agents may do on this device
 
@@ -137,10 +135,6 @@ func main() {
 		err = macroCommand(args)
 	case cmd == "mcp":
 		err = mcpCommand(args)
-	case cmd == "ask":
-		err = askCommand(args)
-	case cmd == "llm":
-		err = llmCommand(args)
 	case cmd == "agent":
 		err = agentCommand(args)
 	case cmd == "token":

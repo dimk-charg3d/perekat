@@ -18,7 +18,6 @@ GET /devices
 GET /events
 GET /fs/raw
 GET /fs/thumb
-GET /llm/models
 GET /notifications
 GET /qr
 GET /relay
@@ -44,7 +43,6 @@ POST /fs/paste
 POST /fs/preview
 POST /fs/upload
 POST /input
-POST /llm/ask
 POST /lock
 POST /notify
 POST /pair

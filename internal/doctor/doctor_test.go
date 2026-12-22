@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/charg3d/perekat/internal/identity"
-	"github.com/charg3d/perekat/internal/llm"
 	"github.com/charg3d/perekat/internal/mcp"
 )
 
@@ -45,7 +44,6 @@ func testEnv(t *testing.T) *Env {
 		LocalIPs:     func() []net.IP { return []net.IP{net.ParseIP("192.168.1.10")} },
 		Now:          func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
 		Executable:   func() (string, error) { return "/usr/bin/perekat", nil },
-		DiscoverLLM:  func(context.Context) []llm.Endpoint { return nil },
 		MCPConfigPath: func(client string) (string, error) {
 			return filepath.Join(home, "mcp", client+".json"), nil
 		},
@@ -235,16 +233,6 @@ func TestCheckMDNS(t *testing.T) {
 	if got.Fix == "" {
 		t.Fatal("inactive avahi has no fix command")
 	}
-}
-
-func TestCheckLLMPorts(t *testing.T) {
-	env := testEnv(t)
-	wantStatus(t, only(t, "llm-ports", env, false), StatusWarn)
-
-	env.DiscoverLLM = func(context.Context) []llm.Endpoint {
-		return []llm.Endpoint{{Kind: llm.KindOllama, BaseURL: "http://127.0.0.1:11434", Models: []string{"qwen"}}}
-	}
-	wantStatus(t, only(t, "llm-ports", env, false), StatusOK)
 }
 
 func TestCheckCertificates(t *testing.T) {

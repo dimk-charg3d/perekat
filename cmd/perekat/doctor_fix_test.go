@@ -12,7 +12,6 @@ import (
 	"time"
 
 	doctorcheck "github.com/charg3d/perekat/internal/doctor"
-	"github.com/charg3d/perekat/internal/llm"
 	"github.com/charg3d/perekat/internal/mcp"
 )
 
@@ -29,14 +28,11 @@ func fakeDoctorEnv(t *testing.T) *doctorcheck.Env {
 		Run: func(context.Context, string, ...string) ([]byte, error) {
 			return nil, errors.New("no command expected")
 		},
-		FreeSpace:  func(string) (uint64, error) { return 10 << 30, nil },
-		Dial:       func(context.Context, string, string) (net.Conn, error) { return nil, os.ErrNotExist },
-		LocalIPs:   func() []net.IP { return []net.IP{net.ParseIP("192.168.1.2")} },
-		Now:        time.Now,
-		Executable: func() (string, error) { return "/usr/bin/perekat", nil },
-		DiscoverLLM: func(context.Context) []llm.Endpoint {
-			return []llm.Endpoint{{BaseURL: "http://127.0.0.1:11434"}}
-		},
+		FreeSpace:     func(string) (uint64, error) { return 10 << 30, nil },
+		Dial:          func(context.Context, string, string) (net.Conn, error) { return nil, os.ErrNotExist },
+		LocalIPs:      func() []net.IP { return []net.IP{net.ParseIP("192.168.1.2")} },
+		Now:           time.Now,
+		Executable:    func() (string, error) { return "/usr/bin/perekat", nil },
 		MCPConfigPath: func(string) (string, error) { return "", errors.New("not configured") },
 		InstallMCP: func(string, string, bool) (mcp.InstallResult, error) {
 			return mcp.InstallResult{}, errors.New("no install expected")

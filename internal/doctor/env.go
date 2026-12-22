@@ -11,7 +11,6 @@ import (
 
 	"github.com/charg3d/perekat/internal/discovery"
 	"github.com/charg3d/perekat/internal/identity"
-	"github.com/charg3d/perekat/internal/llm"
 	"github.com/charg3d/perekat/internal/mcp"
 	"github.com/charg3d/perekat/internal/version"
 )
@@ -46,7 +45,6 @@ type Env struct {
 	Now          func() time.Time
 	Executable   func() (string, error)
 
-	DiscoverLLM   func(context.Context) []llm.Endpoint
 	InstallMCP    func(client, executable string, dryRun bool) (mcp.InstallResult, error)
 	MCPConfigPath func(client string) (string, error)
 }
@@ -56,13 +54,10 @@ func DefaultEnv() *Env {
 	dir, _ := identity.Dir()
 	home, _ := os.UserHomeDir()
 	return &Env{
-		ConfigDir:  dir,
-		HomeDir:    home,
-		RuntimeDir: os.Getenv("XDG_RUNTIME_DIR"),
-		Version:    version.Version,
-		DiscoverLLM: func(ctx context.Context) []llm.Endpoint {
-			return llm.Discover(ctx, llm.DiscoverOptions{})
-		},
+		ConfigDir:     dir,
+		HomeDir:       home,
+		RuntimeDir:    os.Getenv("XDG_RUNTIME_DIR"),
+		Version:       version.Version,
 		InstallMCP:    mcp.Install,
 		MCPConfigPath: mcp.ConfigPath,
 	}
@@ -181,13 +176,6 @@ func (e *Env) executable() (string, error) {
 		return e.Executable()
 	}
 	return os.Executable()
-}
-
-func (e *Env) discoverLLM(ctx context.Context) []llm.Endpoint {
-	if e.DiscoverLLM != nil {
-		return e.DiscoverLLM(ctx)
-	}
-	return llm.Discover(ctx, llm.DiscoverOptions{})
 }
 
 func (e *Env) installMCP(client, executable string, dryRun bool) (mcp.InstallResult, error) {
